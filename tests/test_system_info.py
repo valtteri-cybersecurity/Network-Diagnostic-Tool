@@ -1,5 +1,4 @@
 import errno
-import stat
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -14,7 +13,13 @@ FIXTURES = Path(__file__).parent / "fixtures" / "system_info"
 
 
 @pytest.fixture
-def release_paths(monkeypatch, tmp_path):
+def isolated_os(monkeypatch):
+    # Replace only the collector's reference, not the shared os module.
+    monkeypatch.setattr(system_info, "os", SimpleNamespace(**vars(system_info.os)))
+
+
+@pytest.fixture
+def release_paths(monkeypatch, tmp_path, isolated_os):
     system = tmp_path / "etc" / "os-release"
     vendor = tmp_path / "usr" / "lib" / "os-release"
     system.parent.mkdir()
@@ -29,7 +34,7 @@ def release_paths(monkeypatch, tmp_path):
             version="#1 SMP fixture", machine="x86_64",
         ),
     )
-    monkeypatch.setattr(system_info.platform, "python_version", lambda: "3.12.3")
+    monkeypatch.setattr(system_info, "platform", SimpleNamespace(python_version=lambda: "3.12.3"))
     return system, vendor
 
 
@@ -194,8 +199,8 @@ def test_release_read_limit_includes_exact_boundary(release_paths, excess):
         assert result.issues == ()
 
 
-def test_unsupported_platform_does_not_read_linux_sources(monkeypatch):
-    monkeypatch.setattr(system_info.sys, "platform", "darwin")
+def test_unsupported_platform_does_not_read_linux_sources(monkeypatch, isolated_os):
+    monkeypatch.setattr(system_info, "sys", SimpleNamespace(platform="darwin"))
     reader = Mock(side_effect=AssertionError("Unsupported platforms must not read Linux files"))
     uname = Mock(side_effect=AssertionError("Unsupported platforms must not call uname"))
     monkeypatch.setattr(system_info.os, "open", reader)
@@ -360,7 +365,8 @@ def test_source_replaced_with_link_during_open_is_not_read(release_paths, monkey
 def test_opened_non_regular_descriptor_is_closed(release_paths, monkeypatch):
     system, _ = release_paths
     system.write_text("ID=original\n", encoding="utf-8")
-    monkeypatch.setattr(system_info.os, "fstat", lambda descriptor: SimpleNamespace(st_mode=stat.S_IFDIR))
+    fstat = Mock(return_value=system.parent.stat())
+    monkeypatch.setattr(system_info.os, "fstat", fstat)
     close = Mock(wraps=system_info.os.close)
     monkeypatch.setattr(system_info.os, "close", close)
 
@@ -368,7 +374,8 @@ def test_opened_non_regular_descriptor_is_closed(release_paths, monkeypatch):
 
     assert result.distribution_id is None
     assert result.issues == (SystemInfoIssue("os_release", "unsafe_file"),)
-    close.assert_called_once()
+    fstat.assert_called_once()
+    close.assert_called_once_with(fstat.call_args.args[0])
 
 
 @pytest.mark.parametrize("fields, message", [
