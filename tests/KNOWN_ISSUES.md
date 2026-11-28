@@ -200,10 +200,11 @@ Vaiheen 11 rajaukset (Service Layer):
 
 - `get_listening_ports()` on edelleen kaikki tai ei mitään. Yksikin tunnistamaton `ss`-rivi
   estää koko socket-listan, koska vaiheen 10 parserisopimusta ei muutettu.
-- `dns.ipv_check()` on yhden nimen osalta kaikki tai ei mitään: jos IPv6-haku epäonnistuu,
-  saman nimen onnistunut IPv4-tulos katoaa. Service Layer säilyttää muiden nimien tulokset.
-- `RoutingSnapshot.errors` tallentaa virheen tekstinä, joten poikkeuksen tyyppi (esim.
-  aikakatkaisu) näkyy vain viestissä.
+- Ratkaistu vaiheessa 14C.2: `lookup_ip_addresses()` käyttää `dns.lookup_addresses()`-funktiota,
+  joka hakee IPv4:n ja IPv6:n toisistaan riippumatta. Vanha `dns.ipv_check()` on säilytetty
+  ennallaan (kaikki tai ei mitään) olemassa olevia kutsujia varten.
+- Ratkaistu vaiheessa 14C.2: `RoutingSnapshot.error_codes` tallentaa kentän rakenteisen
+  virhekoodin tekstin rinnalle.
 - Python-versiot (vaihe 13.1): vähimmäisversio 3.11 (`requires-python = ">=3.11"`),
   ensisijainen kehitysversio ja Docker-ympäristö 3.12. Paikallisesti testit on ajettu vain
   Python 3.12:lla. Vaiheen 13.2 CI-putki ajaa testit versioilla 3.11–3.14; yhteensopivuus on
@@ -280,16 +281,15 @@ Vaiheen 13 rajaukset:
 Vaiheen 14 rajaukset (Diagnostic Snapshot ja sarjoitus):
 
 - Keräys on peräkkäinen eikä atominen: osiot kuvaavat eri ajanhetkiä. Kokonaiskeräystä ei voi
-  peruuttaa, eikä sillä ole kokonaisaikarajaa. Oletuspyynnön kumulatiivinen
+  peruuttaa. Valinnainen kokonaisaikabudjetti toteutettiin vaiheessa 14C.3. Oletuspyynnön kumulatiivinen
   aikakatkaisubudjetti on arviolta noin 200 s (reititys 30 s, nmcli ja ss 10 s kumpikin,
   pingit 50 s, josta gateway 20 s, getent ja dig 10 s kumpikin, osoitehaut 4 × 2 × 10 s). Arvio
   ei ole taattu kokonaiskeston yläraja.
-- Kadonneita poikkeustyyppejä ei voi palauttaa. Ping, reitityksen osat ja epäonnistuneet
-  DNS-tulokset raportoidaan yleisellä koodilla `measurement_failed`, joten esimerkiksi
-  puuttuva `ping`- tai `ip`-komento näkyy tilana FAILED eikä UNAVAILABLE. Virhetekstistä
-  ei päätellä tilaa.
-- PARTIAL on tuettu vain reititykselle. `dns.ipv_check()` on yhden nimen osalta edelleen kaikki
-  tai ei mitään (IPv4- ja IPv6-osatuloksia ei eroteta).
+- Ratkaistu vaiheessa 14C.2: ping-, DNS- ja reititystulokset kuljettavat alkuperäisen
+  poikkeusluokan rakenteisen koodin (`error_code`), joten puuttuva `ping` näkyy tilana
+  UNAVAILABLE / `command_not_found`. Virhetekstistä ei edelleenkään päätellä tilaa.
+- Ratkaistu vaiheessa 14C.2: PARTIAL on tuettu reititykselle ja osoitehaulle (osoiteperhe
+  kenttänä `ipv4`/`ipv6`).
 - `RoutingSnapshot.routes` sisältää raakoja `ip route` -rivejä. Niitä ei viedä sarjoitettuun
   snapshotiin (D1), joten vienti ei sisällä kaikkea muistissa olevan mallin tietoa. Rakenteinen
   reittimalli arvioidaan erillisenä tehtävänä ennen reittien käyttöä automaattisessa
@@ -341,7 +341,7 @@ Vaiheen 14C.0 rajaukset (Command Runner Security Hardening):
   (rajattuna), eikä niitä saa lokittaa tai sarjoittaa.
 - Vaihe 14C.1 poisti CLI:n shellin kautta tehdyn ruudun tyhjennyksen. Tyhjennys käyttää
   kiinteää ANSI-sekvenssiä vain tuetussa interaktiivisessa päätteessä.
-- Uusille poikkeuksille ei ole omia snapshot-`IssueCode`-arvoja. `CommandPermissionError`,
+- Ratkaistu vaiheessa 14C.2 (alla oleva kuvaus koskee vaihetta 14C.0): uusille poikkeuksille ei ollut omia snapshot-`IssueCode`-arvoja. `CommandPermissionError`,
   `CommandStartError` ja `CommandOutputLimitError` näkyvät koodina `command_failed` ja
   `CommandUntrustedError` koodina `command_unavailable`, joten syy (käyttöoikeus, käynnistysvirhe,
   liian suuri tuloste, epäluotettava polku) katoaa. Ehdotus vaiheisiin 14C.1/14D (additiivinen
@@ -368,12 +368,140 @@ Vaiheen 14C.1 havainnot:
   `unsafe_file`-havaintoja. Kontin isäntäjakelua, konttia ja hypervisoria ei päätellä.
 - Snapshotin järjestelmätieto on opt-in ja vain Python-mallissa. v1 JSON ei
   sisällä uutta kenttää. Hostname on mahdollisesti tunnistava tieto.
-- Snapshotin muiden osien virhesyy, IPv4/IPv6-osatulokset ja kokonaisaikabudjetti
-  vaativat jatkotyötä. Paikallinen suunnitelma on
+- Snapshotin muiden osien virhesyy ja IPv4/IPv6-osatulokset on toteutettu vaiheessa
+  14C.2; kokonaisaikabudjetti on toteutettu vaiheessa 14C.3. Paikallinen suunnitelma on
   `docs/plans/phase-14c.1-snapshot-follow-up.md`.
 - Aito järjestelmätietojen vertailu tehtiin Linux Mint 22.3:ssa. Ubuntu, Debian,
   Fedora ja Rocky Linux tarkistettiin tässä vaiheessa vain testifixtureilla.
   Docker-toimivuustestiä ei ajettu.
+
+Vaiheen 14C.2 rajaukset (Structured Diagnostic Errors & Partial Results):
+
+- Schema 1 -vienti (oletus) ei pysty esittämään osoiteperheiden osatuloksia. Osittain tai
+  kokonaan epäonnistunut osoitehaku viedään koko haun virheenä (`value: null`) ensimmäisen
+  epäonnistuneen perheen tilalla ja koodilla, joten valmistuneen perheen osoitteet puuttuvat
+  v1-viennistä. Valinnainen schema 2 (`snapshot_to_dict(snapshot, schema_version=2)`) esittää ne.
+- Schema 1:n arvot muuttuvat tarkemmiksi olemassa olevan koodijoukon sisällä: puuttuva
+  `ping`/`ip`-komento on nyt `UNAVAILABLE`/`command_unavailable` (aiemmin `FAILED`/
+  `measurement_failed`), gateway-ping ilman oletusreittiä `UNAVAILABLE`/`dependency_unavailable`
+  ja digin paluukoodi 9 aina `FAILED`/`measurement_failed` (aiemmin tekstin perusteella
+  joskus `TIMEOUT`/`command_timeout`, vaikka komento ei aikakatkaistu). Avaimet, tilat ja
+  koodijoukko eivät muuttuneet.
+- Uusi tiukka perheparseri hylkää getent-tulosteen, jossa on virheellinen rivi (aiemmin rivi
+  ohitettiin). Vanha `parse_getent_addresses()` ja `ipv_check()` säilyttävät lempeän käytöksen.
+- `DnsLatencyResult.execution_status` voi digin paluukoodilla 9 olla yhä TIMEOUT
+  (CLI-yhteensopivuus), mutta `error_code="dns_no_response"` ja snapshot-tila FAILED kertovat,
+  ettei kyse ole Command Runnerin aikakatkaisusta.
+- `unsupported_operation` syntyy vain `run_ping_diagnostic()`-kutsun tuntemattomasta kohteesta;
+  snapshot validoi kohteet etukäteen, joten koodi ei esiinny snapshotissa.
+- Virhekoodi ei ole juurisyy: tyhjä osoitelista, `dns_no_response` tai 100 % pakettihävikki
+  ei kerro, mikä resolveri, linkki tai nimi on vikaantunut.
+- `DiagnosticSnapshot.schema_version` on edelleen 1 (muistimallin versio); vientiskeema
+  valitaan vientihetkellä. Viennille ei ole deserialisointia.
+
+Vaiheen 14C.3 rajaukset (Snapshot Time Budget & Partial Completion):
+
+- Kokonaisaikabudjetti (`collect_diagnostic_snapshot(time_budget=...)`) on valinnainen;
+  oletus `None` säilyttää aiemman toiminnan ilman kokonaisaikarajaa. Enimmäisarvo 600 s.
+- Budjetti voi ylittyä: executable-resoluutio, prosessin käynnistys ja pysäytetyn komennon
+  turvallinen siivous (SIGTERM, enintään 1 s, SIGKILL, noin 0,2 s pollaus, kuolemattomalla
+  prosessilla lisäksi enintään 5 s) eivät lyhene budjetin mukana. Reaaliaikaista takuuta ei ole.
+- Jo aloitettua synkronista tiedostolukua (järjestelmätieto) ei keskeytetä; budjetti
+  tarkistetaan vain ennen sitä.
+- Kun komennon oma aikaraja ja jäljellä oleva budjetti ovat yhtä suuret, aikakatkaisu
+  raportoidaan komennon omana (`command_timeout`). Hyvin pieni ero voi siksi näkyä
+  kumpana tahansa; seuraava osio merkitään joka tapauksessa `time_budget_exhausted`.
+- Schema 1 ei pysty esittämään "pyydetty mutta aloittamatta" -tilaa. Se viedään tilana
+  UNAVAILABLE / `dependency_unavailable` (ei onnistuneena eikä `not_requested`). Aikakatkaistu
+  tulos, jossa on myös aloittamatta jäänyt osa, viedään v1:ssä tilana FAILED /
+  `measurement_failed`.
+- `NOT_COLLECTED` tarkoittaa nyt "ei yritetty": syy on koodissa (`not_requested` tai
+  `time_budget_exhausted`). Kuluttajan, joka tulkitsi tilan aina "ei pyydetty", on
+  tarkistettava koodi.
+- Gateway-ping lukee reititystaulun uudelleen; jos budjetti loppuu sen jälkeen, ping on
+  `SKIPPED` ja snapshotissa `NOT_COLLECTED` ilman ajoitusta, vaikka reitin luku ehti tapahtua.
+- DNS-viivetesti ajaa `dig`-komennon kerran; toistosarjoja ja niiden osatuloksia ei ole.
+- Todellista komentojen ajoa ei voitu mitata kehityssandboxissa (`command_untrusted`).
+
+Vaiheen 14C.4 rajaukset (Local IP Configuration):
+
+- Kerääjä on valinnainen (`include_local_addresses=False`), jotta oletuspyyntö ja sen
+  komentojoukko eivät muutu. Version 1.0 käyttöliittymän on pyydettävä se erikseen.
+- Ainoa tietolähde on `ip -j address show` (iproute2:n JSON-tuki). Hyvin vanha iproute2
+  ilman JSON-tukea antaa parserivirheen (FAILED/`parsing_failed`); tekstiparseria ei toteutettu.
+- Liitäntänimen on läpäistävä nykyinen konservatiivinen `validate_interface_name`. Tätä
+  tiukemmat tai erikoismerkkejä sisältävät nimet hylätään ja lasketaan
+  (`rejected_interface_count`); niiden osoitteet puuttuvat tuloksesta.
+- `flags` sisältää vain sallitut osoite-flagit. `dynamic` ei todista DHCP:tä.
+- Osoitteiden elinajat, label-aliakset, peer-osoitteet (point-to-point) ja link-tason
+  tiedot (MAC, broadcast, MTU, operstate) jätetään pois.
+- Reititysosion osoite (`get_ip()`) ja tämä osio kerätään eri hetkinä, eikä niitä yhdistetä.
+- Schema 1 ei sisällä osiota; vain schema 2 vie sen.
+- Todellinen vertailu tehtiin vain sandboxin loopback-liitännällä ja suoraan
+  `ip`-komennolla; Runnerin kautta komento hylättiin (`command_untrusted`).
+
+Vaiheen 14C.5 rajaukset (DNS Configuration):
+
+- Kerääjä on valinnainen (`include_dns_configuration=False`), jotta oletuspyyntö ei muutu.
+- Vain `/etc/resolv.conf` ja yksi symbolinen linkki tunnettuun resolver-tiedostoon
+  hyväksytään. Muut järjestelyt (esim. linkki omaan polkuun tai linkkiketju) ovat
+  `file_unsafe`. Rikkinäinen linkki raportoidaan `file_missing`.
+- Linkin kohde tarkistetaan `readlink`- ja `abspath`-funktioilla. Polun välihakemistojen
+  linkkejä (esim. `/var/run` tai merged-usr `/lib`) ei ratkaista; tiedosto avataan
+  `O_NOFOLLOW`-lipulla vain viimeisen osan osalta. `lstat`- ja `open`-kutsujen välinen
+  TOCTOU-ikkuna on sama kuin os-release-luvussa (vaatii root-oikeudet).
+- Tiedoston vaihtumista lukemisen aikana ei havaita; luku on yksi rajattu luku samasta
+  deskriptorista.
+- Rivin lopun kommentteja ei tulkita erikseen, kuten ei glibc:kään: `nameserver`-rivillä
+  käytetään vain ensimmäistä arvoa, ja `search`-rivin `#` hylätään (lasketaan), mutta sen
+  jälkeiset kelvolliset sanat hyväksytään domaineiksi glibc:n tapaan.
+- Tokenointi noudattaa glibc:tä: rivit vain `\n`-merkistä, avainsana ensimmäisestä
+  sarakkeesta, arvot välilyönnillä tai tabulaattorilla. Yksikin virheellinen UTF-8-tavu
+  tekee koko tiedostosta `file_invalid_encoding`.
+- "Tehokas" hakulista ei huomioi ympäristömuuttujia `LOCALDOMAIN` ja `RES_OPTIONS` eikä
+  glibc:n paluuta hostnamen domainiin. `search .` ja puuttuva search-rivi näyttävät samalta.
+- `resolvectl dns` ajetaan vain systemd-resolvedin tiedostoille ja vain, kun
+  `systemd-resolved`-prosessi näkyy jo `/proc`-hakemistossa (D-Bus-aktivointi voisi
+  muuten käynnistää pysäytetyn palvelun). Kontissa tai eri PID-nimiavaruudessa prosessia
+  ei nähdä, jolloin tulos on `dependency_unavailable`. Tarkistuksen ja komennon välillä
+  on lyhyt ikkuna, jossa palvelu voi pysähtyä. Aktivointikäytöstä ei voitu todentaa
+  sandboxissa (ei D-Busia). Jos resolv.conf on staattinen mutta systemd-resolved on
+  käytössä, sen palvelimia ei kerätä.
+- `resolvectl`-tulosteen yksikin tunnistamaton rivi tai virheellinen liitäntänimi hylkää
+  koko palvelinlistan (ParsingError → PARTIAL), toisin kuin 14C.4:n laskeva malli.
+- Tiedostokoodeja (`file_*`) ei ole sidottu malliin vain DNS-osioon.
+- Aloitettua resolv.conf-lukua (esim. NFS-`/etc`) ei keskeytetä aikabudjetin vuoksi.
+- Malli ei sisällä suunnitelman kenttää `nameserver_limit_exceeded` eikä yhteistä
+  `rejected_entry_count`-kenttää: raja on johdettavissa (`len(nameservers) > 3`), ja
+  hylätyt rivit lasketaan erikseen kenttiin `rejected_nameserver_count` ja
+  `rejected_search_count`, jotta PARTIAL-syy kohdistuu oikeaan kenttään.
+- `resolvectl`-palvelimista tuetaan vain pelkkä IP ja IPv6:n `%scope`. Portti ja
+  `#palvelinnimi` lasketaan tukemattomiksi (PARTIAL).
+- Resolverin ohjelmistoa ei tunnisteta, eikä split-DNS-reititystä mallinneta.
+- Kehitysympäristössä `resolvectl` hylättiin (`command_untrusted`), eikä D-Bus-yhteyttä ollut.
+  Todellista `resolvectl dns` -tulostetta ei siksi verrattu.
+
+Vaiheen 14C.6 rajaukset (Interface Statistics):
+
+- Kerääjä on valinnainen (`include_interface_statistics=False`), jotta oletuspyyntö ei muutu.
+- Laskurit ovat kumulatiivisia. Delta-analyysia, nopeuksia tai tulkintaa ei tehdä.
+- v2 vie laskurit desimaalimerkkijonoina, koska 64-bittiset arvot voivat ylittää
+  JSON-viennin turvarajan 2^53−1. Muut kokonaisluvut (MTU, indeksi, laskurimäärät) pysyvät
+  JSON-lukuina.
+- 32-bittinen `stats`-varalähde voi kiertää ympäri; sitä käytetään vain, kun `stats64` puuttuu.
+- MTU:n on oltava positiivinen; liitäntä, jonka MTU on 0, merkitään virheelliseksi kentäksi
+  (PARTIAL).
+- Liitäntänimi validoidaan nykyisellä konservatiivisella säännöllä; hylätyt liitännät
+  lasketaan, ja niiden tiedot puuttuvat.
+- Tilastot, IP-osoitteet ja NetworkManagerin tilat kerätään eri komennoilla eri hetkinä.
+- Kahdesta saman indeksin merkinnästä ensimmäinen säilytetään ja jälkimmäinen lasketaan
+  hylätyksi (sama kuin 14C.4); tulos on PARTIAL.
+- `stats`-varalähteen arvoja ei rajata 32 bittiin; raja on 2^64−1 kuten `stats64`:llä.
+- Tyhjä liitäntälista on COMPLETED, vaikka Linuxissa on yleensä aina `lo`.
+- Tuhansien liitäntöjen isännillä (esim. konttisolmut) tuloste voi ylittää 3 MiB:n rajan,
+  jolloin osio on FAILED / `command_output_limit_exceeded`.
+- Todellinen vertailu tehtiin vain sandboxin loopback-liitännällä suoraan `ip`-komennolla;
+  Runnerin kautta komento hylättiin (`command_untrusted`).
 
 Suunnitellut käsittelyvaiheet (roadmap `docs/plans/project-roadmap.md`, paikallinen):
 
@@ -384,8 +512,8 @@ Suunnitellut käsittelyvaiheet (roadmap `docs/plans/project-roadmap.md`, paikall
 | getent-tulosten tulkinnan epävarmuus | 16 |
 | Socket-osoitteiden luokittelu | 16 |
 | Palvelukutsujen keskeyttäminen | 24 |
-| Snapshot-IssueCodet Command Runnerin uusille virheluokille | 14C.2 / 14D |
-| Jakelukohtaiset luotetut hakemistot ja `/usr/local` | 14C.2 |
+| Snapshot-IssueCodet Command Runnerin uusille virheluokille | Ratkaistu 14C.2 |
+| Jakelukohtaiset luotetut hakemistot ja `/usr/local` | Siirretty (ei 14C.2:n rajauksessa; vaatisi Command Runnerin turvarajan muutoksen ja erillisen hyväksynnän) |
 | Snapshot-tekstin Unicode-ohjausmerkkien escapointi ennen renderöintiä | 22 |
 | Python 3.11-, 3.13- ja 3.14-yhteensopivuustestaus | CI (vaihe 13.2); Docker-testaus erikseen |
 

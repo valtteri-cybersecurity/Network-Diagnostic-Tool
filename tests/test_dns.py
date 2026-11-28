@@ -25,7 +25,7 @@ def test_dns_run_uses_getent_and_allows_not_found(returncode, monkeypatch):
 
     assert result is completed
     command.assert_called_once_with(
-        ["getent", "hosts", "example.com"], allowed_codes=(0, 2),
+        ["getent", "hosts", "example.com"], allowed_codes=(0, 2), deadline=None,
     )
 
 
@@ -132,7 +132,7 @@ def test_dns_query_uses_first_resolved_address(monkeypatch):
         ip_address="2001:db8::10",
         execution_status=ExecutionStatus.COMPLETED,
     )
-    lookup.assert_called_once_with("example.com")
+    lookup.assert_called_once_with("example.com", None)
 
 
 def test_dns_query_resolves_ipv4_address(monkeypatch):
@@ -189,7 +189,7 @@ def test_dns_latency_parses_response_and_uses_bounded_dig_query(
         execution_status=ExecutionStatus.COMPLETED,
         answer_count=2 if status == "NOERROR" else 0,
     )
-    command.assert_called_once_with(["dig", "-r", "+time=3", "+tries=1", "+stats", "-q", site], allowed_codes=(0, 9))
+    command.assert_called_once_with(["dig", "-r", "+time=3", "+tries=1", "+stats", "-q", site], allowed_codes=(0, 9), deadline=None)
 
 
 @pytest.mark.parametrize("old_text, new_text, status, latency, answers, resolved", [
@@ -218,6 +218,7 @@ def test_dns_latency_handles_missing_fields_and_measurement_values(
         dns_latency_ms=latency,
         answer_count=answers,
         error=None if status is not None else "Unable to parse DNS response status",
+        error_code=None if status is not None else "parsing_failed",
     )
 
 
@@ -233,6 +234,7 @@ def test_dns_latency_handles_empty_or_unrecognized_output(output, monkeypatch):
         resolved=None,
         hostname="example.com",
         error='Unable to parse DNS response status',
+        error_code="parsing_failed",
     )
 
 
@@ -423,6 +425,7 @@ def test_dns_query_reports_invalid_getent_address_as_failed_result(output, monke
     assert result == DnsQueryResult(
         hostname="example.com", execution_status=ExecutionStatus.FAILED,
         resolved=None, ip_address=None, error="Invalid address in getent output",
+        error_code="parsing_failed",
     )
 
 
@@ -444,6 +447,7 @@ def test_dns_latency_reports_invalid_field_values_as_failed_result(old_text, new
 
     assert result == DnsLatencyResult(
         hostname="example.com", execution_status=ExecutionStatus.FAILED, error=error,
+        error_code="parsing_failed",
     )
 
 
@@ -456,7 +460,7 @@ def test_dns_latency_reports_conflicting_status_values_as_failed_result(monkeypa
 
     assert result == DnsLatencyResult(
         hostname="example.com", execution_status=ExecutionStatus.FAILED,
-        error="Conflicting DNS response status values",
+        error="Conflicting DNS response status values", error_code="parsing_failed",
     )
 
 
@@ -476,6 +480,7 @@ def test_dns_latency_reports_no_reply_from_server_as_result(stdout, status, subp
 
     assert result == DnsLatencyResult(
         hostname="example.com", execution_status=status, error="No reply from DNS server",
+        error_code="dns_no_response",
     )
     assert result.resolved is None
     assert result.dns_latency_ms is None

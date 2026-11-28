@@ -214,8 +214,9 @@ def test_parsers_are_pure_and_independent_of_commands_and_ui(subprocess_run, sys
     with pytest.raises(parsers.ParsingError):
         parsers.parse_ping_statistics("", "internet")
 
+    # json (phase 14C.4) only decodes `ip -j address show` output; it is pure.
     assert imported == {
-        "ipaddress", "math", "re", "typing",
+        "ipaddress", "json", "math", "re", "typing",
         f"{CORE}.exceptions", f"{CORE}.models", f"{CORE}.validation",
     }
     subprocess_run.assert_not_called()

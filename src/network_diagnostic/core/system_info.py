@@ -1,4 +1,8 @@
-"""Collect bounded, local Linux system information with no external commands."""
+"""Collect bounded, local Linux system information with no external commands.
+
+Also reads resolv.conf for the DNS configuration collector (phase 14C.5) with
+the same safe file reading.
+"""
 
 import errno
 import os
@@ -8,13 +12,16 @@ import stat
 import sys
 
 from network_diagnostic.core.models import (
-    SystemInfo, SystemInfoIssue, is_valid_distribution_id, is_valid_system_text,
+    RESOLV_CONF_LINK_TARGETS, RESOLV_CONF_PATH, SystemInfo, SystemInfoIssue, is_valid_distribution_id,
+    is_valid_system_text,
 )
 
 
 SYSTEM_OS_RELEASE = "/etc/os-release"
 VENDOR_OS_RELEASE = "/usr/lib/os-release"
 MAX_OS_RELEASE_BYTES = 64 * 1024
+# resolv.conf files are small; 64 KiB is far above normal use.
+MAX_RESOLV_CONF_BYTES = 64 * 1024
 
 _RELEASE_FIELDS = {
     "NAME": "distribution_name",
@@ -39,12 +46,17 @@ _DOUBLE_ESCAPE = re.compile(r'\\([\\$"`])')
 _BARE_ESCAPE = re.compile(r"\\(.)")
 
 
-class _UnsafeFile(Exception):
-    pass
+class UnsafeFileError(Exception):
+    """The path is not a regular file, or a symbolic link points elsewhere than allowed."""
 
 
-class _SizeLimitExceeded(Exception):
-    pass
+class FileSizeLimitError(Exception):
+    """The file is larger than the allowed number of bytes."""
+
+
+# Earlier private names, kept for readability of the os-release code.
+_UnsafeFile = UnsafeFileError
+_SizeLimitExceeded = FileSizeLimitError
 
 
 def _is_linux() -> bool:
@@ -54,7 +66,7 @@ def _is_linux() -> bool:
 def _open_regular(path: str) -> int:
     if not stat.S_ISREG(os.lstat(path).st_mode):
         raise _UnsafeFile
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise _UnsafeFile
@@ -85,18 +97,91 @@ def _release_descriptor() -> int:
         return _open_regular(os.fspath(VENDOR_OS_RELEASE))
 
 
-def _read_os_release() -> str:
-    descriptor = _release_descriptor()
+def _read_and_close(descriptor: int, max_bytes: int) -> str:
+    """Read at most max_bytes as UTF-8 from an open descriptor, then close it.
+
+    Raises FileSizeLimitError when the file is larger and UnicodeDecodeError
+    for invalid UTF-8. The descriptor is always closed.
+    """
     try:
         data = bytearray()
-        while len(data) <= MAX_OS_RELEASE_BYTES:
-            chunk = os.read(descriptor, MAX_OS_RELEASE_BYTES + 1 - len(data))
+        while len(data) <= max_bytes:
+            chunk = os.read(descriptor, max_bytes + 1 - len(data))
             if not chunk:
                 return data.decode("utf-8")
             data.extend(chunk)
-        raise _SizeLimitExceeded
+        raise FileSizeLimitError
     finally:
         os.close(descriptor)
+
+
+def _read_os_release() -> str:
+    return _read_and_close(_release_descriptor(), MAX_OS_RELEASE_BYTES)
+
+
+def _resolv_conf_path() -> str:
+    """Return the file to read: resolv.conf itself, or one accepted link target.
+
+    Only one level of symbolic link is followed, and only to a well-known
+    resolver file. The check is lexical (os.path.abspath): links in the parent
+    directories of the target are followed, and only the final component is
+    opened without following links.
+    """
+    path = RESOLV_CONF_PATH
+    if not stat.S_ISLNK(os.lstat(path).st_mode):
+        return path
+    link = os.readlink(path)
+    resolved = os.path.abspath(os.path.join(os.path.dirname(path), link))
+    if resolved not in RESOLV_CONF_LINK_TARGETS:
+        raise UnsafeFileError
+    return resolved
+
+
+# The kernel truncates process names (comm) to 15 characters.
+_RESOLVED_PROCESS_NAME = "systemd-resolve"
+_MAX_COMM_BYTES = 64
+_PROC_PATH = "/proc"
+
+
+def is_systemd_resolved_running() -> bool:
+    """Return True when a process named systemd-resolved is visible in /proc.
+
+    This only reads /proc and cannot start anything. It is checked before
+    `resolvectl dns`, because a D-Bus call can activate a stopped
+    systemd-resolved service, and a diagnostic must not change the system.
+    A process outside the visible PID namespace (for example in a container)
+    is not seen. Unreadable entries, including processes that exit during the
+    scan, are skipped.
+    """
+    try:
+        names = os.listdir(_PROC_PATH)
+    except OSError:
+        return False
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            descriptor = os.open(os.path.join(_PROC_PATH, name, "comm"), os.O_RDONLY | os.O_CLOEXEC)
+            comm = _read_and_close(descriptor, _MAX_COMM_BYTES)
+        except (OSError, FileSizeLimitError, UnicodeDecodeError):
+            continue
+        if comm.strip() == _RESOLVED_PROCESS_NAME:
+            return True
+    return False
+
+
+def read_resolv_conf() -> tuple[str, str]:
+    """Return (text, source path) of resolv.conf, read safely and bounded.
+
+    The path is fixed by the program. Raises FileNotFoundError (also for a
+    broken link), PermissionError, UnsafeFileError, FileSizeLimitError,
+    UnicodeDecodeError or another OSError. The file is opened non-blocking and
+    checked through its open descriptor, so a FIFO or device is rejected
+    without waiting. The text is one bounded read of one descriptor; a file
+    replaced during the read is not detected.
+    """
+    path = _resolv_conf_path()
+    return _read_and_close(_open_regular(path), MAX_RESOLV_CONF_BYTES), path
 
 
 def _parse_value(value: str) -> str | None:

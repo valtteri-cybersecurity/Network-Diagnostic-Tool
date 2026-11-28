@@ -55,17 +55,18 @@ def test_run_ping_returns_statistics_for_success_and_packet_loss(fixture_name, r
     assert result.return_code == returncode
 
 
-@pytest.mark.parametrize("error, expected", [
-    (FileNotFoundError("missing"), "Required command not found: ping"),
-    (PermissionError("Operation not permitted"), "Could not execute ping: Operation not permitted"),
-    (OSError("Too many open files"), "Could not execute ping: Too many open files"),
+@pytest.mark.parametrize("error, expected, code", [
+    (FileNotFoundError("missing"), "Required command not found: ping", "command_not_found"),
+    (PermissionError("Operation not permitted"), "Could not execute ping: Operation not permitted",
+     "command_permission_denied"),
+    (OSError("Too many open files"), "Could not execute ping: Too many open files", "command_start_failed"),
 ])
-def test_ping_target_reports_execution_errors(error, expected, subprocess_run):
+def test_ping_target_reports_execution_errors(error, expected, code, subprocess_run):
     subprocess_run.side_effect = error
 
     result = ping.ping_target("internet")
 
-    assert result == PingResult(target="internet", error=expected)
+    assert result == PingResult(target="internet", error=expected, error_code=code)
     subprocess_run.assert_called_once()
 
 
@@ -87,6 +88,7 @@ def test_ping_target_reports_timeout_and_preserves_partial_output(partial_output
     assert result == PingResult(
         target="internet", execution_status=ExecutionStatus.TIMEOUT,
         error="ping timed out after 10 seconds.", raw_output=expected_output,
+        error_code="command_timeout",
     )
 
 
@@ -98,10 +100,17 @@ def test_ping_target_reports_failure_without_measurement(returncode, output, sub
 
     result = ping.ping_target("internet")
 
-    assert result == PingResult(
-        target="internet", raw_output=output,
-        error="ping failed: exit code 2" if returncode == 2 else "No packet statistics found",
-    )
+    if returncode == 2:
+        expected = PingResult(
+            target="internet", raw_output=output, error="ping failed: exit code 2",
+            error_code="command_execution_failed",
+        )
+    else:
+        expected = PingResult(
+            target="internet", raw_output=output, error="No packet statistics found",
+            error_code="parsing_failed",
+        )
+    assert result == expected
 
 
 @pytest.mark.parametrize("returncode", [1, 2])
@@ -114,9 +123,11 @@ def test_ping_target_reports_stderr_when_stdout_is_empty(returncode, subprocess_
     result = ping.ping_target("internet")
 
     expected_error = "ping: connect: Network is unreachable"
+    expected_code = "measurement_failed"
     if returncode == 2:
         expected_error = "ping failed: " + expected_error
-    assert result == PingResult(target="internet", error=expected_error)
+        expected_code = "command_execution_failed"
+    assert result == PingResult(target="internet", error=expected_error, error_code=expected_code)
 
 
 @pytest.mark.parametrize("returncode", [2, 3, -15])
@@ -132,6 +143,7 @@ def test_run_ping_reports_error_returncode_even_with_stdout(returncode, subproce
     assert result == PingResult(
         target="internet", raw_output=raw,
         error="ping failed: ping: sendmsg: Operation not permitted",
+        error_code="command_execution_failed",
     )
 
 
@@ -147,7 +159,7 @@ def test_ping_helpers_use_expected_targets(function, expected_target, monkeypatc
     result = function()
 
     assert result is completed
-    run_ping.assert_called_once_with(expected_target)
+    run_ping.assert_called_once_with(expected_target, None)
 
 
 def test_ping_gateway_uses_detected_gateway(monkeypatch):
@@ -163,9 +175,9 @@ def test_ping_gateway_uses_detected_gateway(monkeypatch):
     result = ping.ping_gateway()
 
     assert result is completed
-    route_command.assert_called_once_with()
+    route_command.assert_called_once_with(deadline=None)
     gateway.assert_called_once_with(routes)
-    run_ping.assert_called_once_with("192.0.2.1")
+    run_ping.assert_called_once_with("192.0.2.1", None)
 
 
 def test_ping_gateway_propagates_gateway_command_error(monkeypatch):
@@ -203,7 +215,9 @@ def test_ping_target_dispatches_to_matching_helper(target, function_name, monkey
 def test_ping_target_reports_unknown_target(target, subprocess_run):
     result = ping.ping_target(target)
 
-    assert result == PingResult(target=target, error=f"Unknown ping target: {target}")
+    assert result == PingResult(
+        target=target, error=f"Unknown ping target: {target}", error_code="unsupported_operation",
+    )
     subprocess_run.assert_not_called()
 
 
@@ -215,7 +229,7 @@ def test_ping_target_translates_diagnostic_errors_once(message, monkeypatch):
 
     result = ping.ping_target("internet")
 
-    assert result == PingResult(target="internet", error=message)
+    assert result == PingResult(target="internet", error=message, error_code="measurement_failed")
     helper.assert_called_once_with()
 
 
@@ -243,7 +257,7 @@ def test_run_ping_diagnostic_returns_measurements_and_calls_analyzers(
     result = ping.run_ping_diagnostic("internet")
 
     assert result is report
-    target.assert_called_once_with("internet")
+    target.assert_called_once_with("internet", None)
     jitter.assert_called_once_with(10.0, maximum)
     latency.assert_called_once_with(report)
     assert result.rtt_range_analysis == "Good"
@@ -372,6 +386,7 @@ def test_run_ping_diagnostic_returns_technical_failure_instead_of_stdout_statist
 
     assert result == PingResult(
         target="internet", error="ping failed: ping: sendmsg: Operation not permitted", raw_output=raw,
+        error_code="command_execution_failed",
     )
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -383,7 +398,9 @@ def test_ping_target_reports_missing_gateway_as_unknown_reachability(monkeypatch
 
     result = ping.ping_target("gateway")
 
-    assert result == PingResult(target="gateway", error="No IPv4 default route found.")
+    assert result == PingResult(
+        target="gateway", error="No IPv4 default route found.", error_code="dependency_unavailable",
+    )
     subprocess_run.assert_not_called()
 
 
@@ -408,6 +425,7 @@ def test_run_ping_diagnostic_returns_timeout_status_and_partial_output(subproces
     assert result == PingResult(
         target="internet", execution_status=ExecutionStatus.TIMEOUT,
         raw_output="partial reply\n", error="ping timed out after 10 seconds.",
+        error_code="command_timeout",
     )
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -419,7 +437,9 @@ def test_run_ping_diagnostic_returns_missing_command_without_raw_output(subproce
 
     result = ping.run_ping_diagnostic("internet")
 
-    assert result == PingResult(target="internet", error="Required command not found: ping")
+    assert result == PingResult(
+        target="internet", error="Required command not found: ping", error_code="command_not_found",
+    )
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
@@ -546,7 +566,7 @@ def test_ping_target_rejects_implausible_or_contradictory_statistics(raw, error,
 
     result = ping.ping_target("internet")
 
-    assert result == PingResult(target="internet", error=error, raw_output=raw)
+    assert result == PingResult(target="internet", error=error, raw_output=raw, error_code="parsing_failed")
 
 
 @pytest.mark.parametrize("raw, received, loss", [
@@ -611,7 +631,7 @@ def test_ping_gateway_pings_gateway_of_lowest_metric_route(monkeypatch):
     result = ping.ping_gateway()
 
     assert result is completed
-    run_ping.assert_called_once_with("192.0.2.1")
+    run_ping.assert_called_once_with("192.0.2.1", None)
 
 
 def test_run_ping_diagnostic_keeps_icmp_errors_of_unreachable_target(subprocess_run, monkeypatch):

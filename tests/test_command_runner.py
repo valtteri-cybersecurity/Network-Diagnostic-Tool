@@ -357,6 +357,8 @@ def test_command_policies_pin_the_allowlist_and_limits():
         "ip": (10, 3 * 1024 * 1024), "ss": (10, 3 * 1024 * 1024), "nmcli": (10, 1024 * 1024),
         "hostname": (10, 64 * 1024), "ping": (15, 256 * 1024), "getent": (15, 256 * 1024),
         "dig": (15, 256 * 1024),
+        # Phase 14C.5: only `resolvectl dns`, approved in the phase request.
+        "resolvectl": (10, 256 * 1024),
     }
 
     policies = command_runner.COMMAND_POLICIES

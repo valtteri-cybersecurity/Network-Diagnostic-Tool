@@ -27,7 +27,7 @@ def test_command_collectors_return_output_lines(function, arguments, fixture_nam
     result = function()
 
     assert result == output.splitlines()
-    command.assert_called_once_with(arguments)
+    command.assert_called_once_with(arguments, deadline=None)
 
 
 @pytest.mark.parametrize("function", [
@@ -103,7 +103,7 @@ def test_get_hostname_strips_command_output(output, expected, monkeypatch):
     result = network.get_hostname()
 
     assert result == expected
-    command.assert_called_once_with(["hostname"])
+    command.assert_called_once_with(["hostname"], deadline=None)
 
 
 def test_get_ip_uses_default_route_source_without_running_command(monkeypatch):
@@ -127,7 +127,7 @@ def test_get_ip_falls_back_to_interface_and_uses_first_ipv4_address(monkeypatch)
     result = network.get_ip(routes)
 
     assert result == "192.0.2.10"
-    command.assert_called_once_with(["ip", "-4", "-o", "addr", "show", "dev", "enp3s0"])
+    command.assert_called_once_with(["ip", "-4", "-o", "addr", "show", "dev", "enp3s0"], deadline=None)
 
 
 @pytest.mark.parametrize("output", [
@@ -188,7 +188,7 @@ def test_get_gateway_reads_routes_when_not_provided(monkeypatch):
     result = network.get_gateway()
 
     assert result == "192.0.2.1"
-    route_command.assert_called_once_with()
+    route_command.assert_called_once_with(deadline=None)
 
 
 @pytest.mark.parametrize("routes, expected", [
@@ -332,7 +332,7 @@ def test_get_ip_reads_address_from_selected_default_route(monkeypatch):
     assert result == "192.0.2.10"
     assert network.get_nic(routes) == "enp3s0"
     assert network.get_gateway(routes) == "192.0.2.1"
-    command.assert_called_once_with(["ip", "-4", "-o", "addr", "show", "dev", "enp3s0"])
+    command.assert_called_once_with(["ip", "-4", "-o", "addr", "show", "dev", "enp3s0"], deadline=None)
 
 
 @pytest.mark.parametrize("output, expected", [
