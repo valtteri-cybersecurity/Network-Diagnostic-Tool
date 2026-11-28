@@ -19,6 +19,40 @@ A Python command-line tool for basic network troubleshooting on Linux. It combin
 - Collect all observations into one structured `DiagnosticSnapshot` and export it as
   JSON-compatible data (Python API, see [Diagnostic snapshot](#diagnostic-snapshot)).
 
+## Version 1.0 collection scope
+
+The version 1.0 collection scope is frozen at twelve logical capabilities: Linux
+system information, connection status, ICMP diagnostics, DNS query, DNS latency,
+address lookup, listening ports, routing, NetworkManager interfaces, local IP
+configuration, DNS configuration, and interface statistics. New capabilities
+require the owner's explicit approval. Analysis engine, GUI and release acceptance
+are separate phases; a collection-layer acceptance does not declare a 1.0 release.
+
+The explicit version 1.0 Python request keeps all existing defaults and enables
+the four optional observations:
+
+```python
+from network_diagnostic.diagnostic_service import collect_diagnostic_snapshot
+
+snapshot = collect_diagnostic_snapshot(
+    include_system_info=True,
+    include_local_addresses=True,
+    include_dns_configuration=True,
+    include_interface_statistics=True,
+    time_budget=60,
+)
+```
+
+This full request sends the existing ICMP and DNS measurements. For a local
+request without external network probes, add `ping_targets=()`,
+`address_hostnames=()`, `include_dns_query=False`, and `include_dns_latency=False`.
+Local system services (NetworkManager and, when already running, systemd-resolved)
+are still consulted. A finite budget is a cooperative deadline; synchronous file
+reads, process start and safe cleanup can exceed it. Completed observations survive
+exhaustion. Use `snapshot_to_dict(snapshot, schema_version=2)` for the new sections;
+the export default remains v1. Connection status is represented by the interface
+states in a snapshot; the separate `get_connection_status()` API returns a boolean.
+
 ## Requirements
 
 - Linux with Python 3.11 or newer. Python 3.12 is the primary development version and the
@@ -132,6 +166,7 @@ tests/                      Tests and command-output fixtures
 | `core.parsers` | Pure, validating parsers for ping, DNS, and network command output |
 | `core.models` | Typed command, diagnostic, socket, interface, and analysis data models |
 | `core.network` | Network data collection |
+| `core.system_info` | Bounded local Linux system information and safe resolver file reads |
 | `core.ping` | UI-independent ping execution and analysis coordination |
 | `core.dns` | Hostname resolution, address lookups, and DNS measurements |
 | `core.analysis` | Socket filtering, service-name suggestions, and measurement classifications |
@@ -142,7 +177,7 @@ All imports are absolute package imports such as
 these modules; `main.py` and `output.py` are in `cli/`, the engine modules in `core/`.
 
 The diagnostic engine (`network_diagnostic.core`) consists of `ping`, `dns`, `network`, `analysis`, `parsers`,
-`models`, `exceptions`, `validation`, `command_runner`, and `snapshot_serialization`. It executes commands, parses their output,
+`models`, `exceptions`, `validation`, `command_runner`, `system_info`, and `snapshot_serialization`. It executes commands, parses their output,
 builds result models, and classifies measurements. It never prints, prompts,
 clears the screen, or imports `main` or `output`. Importing modules runs no commands.
 
@@ -189,13 +224,16 @@ Importing the package or the service layer runs no commands and does not load th
 | Function | Returns | Errors raised |
 | --- | --- | --- |
 | `get_connection_status()` | `bool`: a non-loopback device is connected | `CommandError`, `ParsingError` |
-| `run_ping_diagnostic(target)` | `PingResult` for `localhost`, `gateway`, `internet`, or `google.com` | none: failures are `FAILED`/`TIMEOUT` results |
+| `run_ping_diagnostic(target, *, deadline=None)` | `PingResult` for `localhost`, `gateway`, `internet`, or `google.com` | none: failures are `FAILED`/`TIMEOUT` results |
 | `run_dns_query(hostname="google.com")` | `DnsQueryResult` | `ValidationError`, `CommandError` |
 | `run_dns_latency_test(hostname="google.com")` | `DnsLatencyResult` with `latency_analysis` when a latency was measured | `ValidationError`, `CommandError` |
-| `lookup_ip_addresses(hostnames=ADDRESS_LOOKUP_HOSTNAMES)` | `list[DnsAddressResult]` in input order | `ValidationError` (before any lookup) |
-| `get_listening_ports()` | `ListeningPortReport(sockets, counts, services)` from one `ss` run | `CommandError`, `ParsingError` |
-| `get_routing_snapshot()` | `RoutingSnapshot(hostname, interface, ip_address, gateway, routes, errors)` | none for command or parsing failures |
-| `get_network_interfaces()` | `list[NetworkInterface]` | `CommandError`, `ParsingError` |
+| `lookup_ip_addresses(hostnames=ADDRESS_LOOKUP_HOSTNAMES)` | `list[DnsAddressResult]` in input order, with independent `ipv4` and `ipv6` family results | `ValidationError` (before any lookup) |
+| `get_listening_ports(*, deadline=None)` | `ListeningPortReport(sockets, counts, services)` from one `ss` run | `CommandError`, `ParsingError` |
+| `get_routing_snapshot(*, deadline=None)` | `RoutingSnapshot(hostname, interface, ip_address, gateway, routes, errors, error_codes)` | none for command or parsing failures |
+| `get_network_interfaces(*, deadline=None)` | `list[NetworkInterface]` | `CommandError`, `ParsingError` |
+| `get_local_ip_configuration(*, deadline=None)` | `LocalIpConfiguration` with the IPv4/IPv6 addresses and prefixes of every interface, see [Local IP configuration](#local-ip-configuration) | `CommandError`, `ParsingError` |
+| `get_dns_configuration(*, deadline=None)` | `DnsConfiguration` from `/etc/resolv.conf` and, for systemd-resolved files, `resolvectl dns`; see [DNS configuration](#dns-configuration) | none for file or command failures: they are recorded as codes |
+| `get_interface_statistics(*, deadline=None)` | `InterfaceStatisticsReport` with MTU, operational state, UP/LOWER_UP and cumulative RX/TX counters; see [Interface statistics](#interface-statistics) | `CommandError`, `ParsingError` |
 | `get_system_info()` | `SystemInfo` with local Linux observations and structured issues | Expected source problems are returned in `issues` |
 | `collect_diagnostic_snapshot(...)` | `DiagnosticSnapshot`, see [Diagnostic snapshot](#diagnostic-snapshot) | `ValidationError` (before any command) |
 
@@ -219,7 +257,10 @@ identify the host distribution, container runtime, or hypervisor.
 The same observation is available in memory through
 `collect_diagnostic_snapshot(include_system_info=True)`. This option defaults to
 `False`. It leaves the version 1 JSON layout unchanged. The new field, including
-its hostname and issues, is outside that export.
+its hostname and issues, is outside both JSON exports (v1 and v2). This is an
+intentional data-minimization decision from phase 14C.2. An in-process analysis
+engine can use `snapshot.system_info`; an exported snapshot cannot reconstruct it.
+Adding these fields to an export requires a separate schema and privacy decision.
 
 Error contract:
 
@@ -228,13 +269,15 @@ Error contract:
 - A function based on one diagnostic operation lets `CommandError` and
   `ParsingError` propagate. Measurements, including negative results, are returned.
 - A function based on independent operations returns the parts that succeeded.
-  `lookup_ip_addresses()` stores a failed lookup as a `DnsAddressResult` with
-  status `FAILED` or `TIMEOUT` and an error, and continues with the other names.
+  `lookup_ip_addresses()` looks up IPv4 and IPv6 separately for each name (see
+  [Address families](#address-families)) and continues with the other names when a
+  lookup fails.
   `get_routing_snapshot()` reads the routing table once; the hostname does not
   depend on it, while the interface, address, and gateway are read only when it is
-  available. Failed parts stay `None` and their messages are stored in `errors`
-  (keys `routes`, `hostname`, `interface`, `ip_address`, `gateway`). `routes=None`
-  means the routing table is unavailable; `[]` means it has no routes.
+  available. Failed parts stay `None`; their messages are stored in `errors` and their
+  structured codes in `error_codes` (keys `routes`, `hostname`, `interface`,
+  `ip_address`, `gateway`). `routes=None` means the routing table is unavailable;
+  `[]` means it has no routes.
 - `get_listening_ports()`, `get_network_interfaces()`, and `get_connection_status()`
   are all-or-nothing: an unrecognized `ss` or `nmcli` line raises `ParsingError` so
   that an incomplete list is never shown as complete.
@@ -242,6 +285,69 @@ Error contract:
   route) is recorded as a `ParsingError` message in `RoutingSnapshot.errors` for
   `interface`, `ip_address`, and `gateway`, and as a failed gateway `PingResult`.
 - Only `CommandError` and `ParsingError` are caught. Programming errors propagate.
+- The optional keyword `deadline` is a `time.monotonic()` value used by
+  `collect_diagnostic_snapshot(time_budget=...)`; callers normally leave it out. A ping
+  that cannot start before it is `SKIPPED` with `time_budget_exhausted`.
+- `PingResult`, `DnsQueryResult`, `DnsLatencyResult`, `DnsAddressResult`, and
+  `AddressFamilyResult` have an `error_code` field with a structured code (see
+  [Structured error codes](#structured-error-codes)). It is `None` for completed
+  measurements, including total packet loss and negative DNS answers. The fields are
+  additive: existing code that ignores them keeps working.
+
+### Structured error codes
+
+The code of an expected error is derived once from its exception class by
+`core.exceptions.diagnostic_error_code()`, never from the error text. The most specific
+class wins (for example `CommandUntrustedError` before `CommandNotFoundError`).
+
+| Code | Source | Snapshot status | Schema 1 code |
+| --- | --- | --- | --- |
+| `command_not_found` | `CommandNotFoundError` | `UNAVAILABLE` | `command_unavailable` |
+| `command_untrusted` | `CommandUntrustedError` | `UNAVAILABLE` | `command_unavailable` |
+| `command_timeout` | `CommandTimeoutError` | `TIMEOUT` | `command_timeout` |
+| `command_permission_denied` | `CommandPermissionError` | `FAILED` | `command_failed` |
+| `command_start_failed` | `CommandStartError` | `FAILED` | `command_failed` |
+| `command_incomplete_output` | `CommandIncompleteOutputError` | `FAILED` | `command_failed` |
+| `command_output_limit_exceeded` | `CommandOutputLimitError` | `FAILED` | `command_failed` |
+| `command_execution_failed` | other `CommandError` (for example an unexpected exit code) | `FAILED` | `command_failed` |
+| `parsing_failed` | `ParsingError` | `FAILED` | `parsing_failed` |
+| `dependency_unavailable` | `DependencyUnavailableError` (no IPv4 default route or no gateway for the gateway ping); routing fields not attempted | `UNAVAILABLE` | `dependency_unavailable` |
+| `dns_no_response` | `dig` exit code 9: no DNS server replied (a network observation, not a command timeout) | `FAILED` | `measurement_failed` |
+| `unsupported_operation` | unknown ping target in `run_ping_diagnostic()` | not allowed in the snapshot (targets are validated first) | `measurement_failed` |
+| `measurement_failed` | other expected `DiagnosticError`, or ping output with only an error message | `FAILED` | `measurement_failed` |
+| `time_budget_interrupted` | `TimeBudgetTimeoutError`: a command was stopped at a limit shortened by the snapshot time budget | `TIMEOUT` | `command_timeout` |
+| `time_budget_exhausted` | `TimeBudgetExhaustedError`: the snapshot time budget ran out before the command or operation started (nothing was run) | `NOT_COLLECTED` (no timing), or the cause of a part next to attempted parts | `dependency_unavailable` (`UNAVAILABLE`) |
+
+The original codes `command_unavailable` and `command_failed` remain valid in the
+in-memory model for existing callers. Total packet loss, NXDOMAIN, SERVFAIL, and
+NOERROR without answers are completed observations, never error codes. A code does
+not identify a root cause: `dns_no_response` or an empty address list does not prove
+which resolver, link, or name failed.
+
+### Address families
+
+`lookup_ip_addresses()` (and the snapshot) runs `getent ahostsv4` and then
+`getent ahostsv6` for each name, each with its own error handling. Each
+`DnsAddressResult` has `ipv4` and `ipv6` `AddressFamilyResult` objects
+(`family`, `execution_status`, `addresses`, `error_code`, `error`):
+
+- A completed family has an address list. An empty list (getent exit code 2 or empty
+  output) is an observation: it does not prove NXDOMAIN, a resolver fault, or an IPv6
+  network problem. IPv4-mapped addresses in `ahostsv6` output are skipped.
+- A failed family has `addresses=None` and an `error_code`. Malformed output (a line
+  without a valid address of the requested version) fails that family with
+  `parsing_failed`, even when other lines are valid. The legacy `dns.ipv_check()` and
+  `parse_getent_addresses()` keep their earlier lenient, all-or-nothing behavior.
+- `ipv4_addresses` and `ipv6_addresses` contain the addresses of the completed families,
+  so IPv4 addresses are kept when IPv6 fails and vice versa.
+- `execution_status` is `COMPLETED` only when both families completed; otherwise it is
+  `TIMEOUT` when every failed family timed out and `FAILED` in other cases, and `error`
+  and `error_code` describe the first failed family.
+
+In the snapshot both completed families give `COMPLETED`; one completed family gives
+`PARTIAL` with the value and an issue whose `field` is `ipv4` or `ipv6`; two failed
+families give no value, two fielded issues, and `TIMEOUT` (both timed out),
+`UNAVAILABLE` (both unavailable), or `FAILED`.
 
 ## Diagnostic snapshot
 
@@ -273,6 +379,10 @@ data = snapshot_to_dict(snapshot)  # fresh dict of JSON-compatible values
 | `address_hostnames` | `ADDRESS_LOOKUP_HOSTNAMES` | Up to four unique names for IPv4/IPv6 address lookups |
 | `include_routing`, `include_interfaces`, `include_listening_sockets`, `include_dns_query`, `include_dns_latency` | `True` | Collect the section (must be a real `bool`) |
 | `include_system_info` | `False` | Collect local Linux system information in memory (must be a real `bool`) |
+| `include_local_addresses` | `False` | Collect local interface addresses (`ip -j address show`, local only); off by default so the default request is unchanged |
+| `include_dns_configuration` | `False` | Collect the local DNS configuration (no DNS query); off by default so the default request is unchanged |
+| `include_interface_statistics` | `False` | Collect link details and traffic counters (`ip -j -s link show`, local only); off by default so the default request is unchanged |
+| `time_budget` | `None` | Shared time limit in seconds for the whole request; `None` keeps the earlier behavior without a limit. See [Time budget](#time-budget) |
 
 Targets are passed as a list or tuple; empty ones are allowed. The whole request is
 validated (aliases, duplicates, counts, hostnames with the existing hostname validator,
@@ -294,20 +404,191 @@ durations come from a monotonic clock, so a wall-clock change never makes them n
 | Status | Meaning | `value` | Timing |
 | --- | --- | --- | --- |
 | `COMPLETED` | Observation collected without collection errors | required | yes |
-| `PARTIAL` | Usable observation, but identified fields failed (routing only) | required | yes |
-| `FAILED` | The command, parsing, measurement, or result validation failed | `None` | yes |
+| `PARTIAL` | Usable observation, but identified routing fields or one address family failed | required | yes |
+| `FAILED` | The command, parsing, measurement, or result validation failed, or parts failed for different reasons | `None` | yes |
 | `TIMEOUT` | A command timed out | `None` | yes |
-| `UNAVAILABLE` | A required command is not installed | `None` | yes |
+| `UNAVAILABLE` | A required command or observation (such as a default route) is not available | `None` | yes |
 | `UNSUPPORTED` | Not a Linux system; nothing was run | `None` | no |
-| `NOT_COLLECTED` | The section was not requested | `None` | no |
+| `NOT_COLLECTED` | Not attempted: not requested (`not_requested`), or the time budget ran out before it started (`time_budget_exhausted`) | `None` | no |
 
-Issues carry a controlled `code`, a fixed `message`, and for routing the affected
-`field`. Error categories come only from exception types, never from error texts. When
-a legacy function has already lost the exception type (ping, the routing parts, a
-failed DNS result), the generic code `measurement_failed` is used; a missing `ping` or
-`ip` command is therefore `FAILED`, not `UNAVAILABLE`. When the routing table cannot be
-read but the hostname can, routing is `PARTIAL` with `measurement_failed` for `routes`
-and `dependency_unavailable` for `interface`, `ip_address`, and `gateway`.
+Issues carry a controlled `code`, a fixed `message`, and the affected `field` (a
+routing field, or `ipv4`/`ipv6` for address lookups). Error categories come only from
+exception types, never from error texts. Ping, DNS and routing results carry the
+structured code of the original exception, so a missing `ping` or `ip` command is
+`UNAVAILABLE` with `command_not_found`. Only a legacy result without an `error_code`
+falls back to `command_timeout` or `measurement_failed`. When the routing table cannot
+be read but the hostname can, routing is `PARTIAL` with the code of the routing-table
+error for `routes` and `dependency_unavailable` for `interface`, `ip_address`, and
+`gateway`.
+
+### Local IP configuration
+
+`get_local_ip_configuration()` (and `include_local_addresses=True` in the snapshot) runs
+one read-only command, `ip -j address show`, and decodes it with the standard `json`
+module. It describes the addresses configured on the local interfaces; it is unrelated
+to the DNS address lookups.
+
+| Model | Fields |
+| --- | --- |
+| `LocalIpConfiguration` | `interfaces`, `rejected_interface_count` |
+| `InterfaceAddresses` | `interface_index`, `interface_name`, `addresses`, `rejected_address_count`, `unrecognized_address_count` |
+| `LocalAddress` | `family` (4 or 6), `address`, `prefix_length`, `scope` (`None` when not reported), `flags` |
+
+- Loopback, physical and virtual interfaces, IPv6 link-local addresses and several
+  addresses per interface are kept. An interface without addresses has `addresses=[]`.
+- Each address is checked with `ipaddress`: it must match its family (`inet` → 4,
+  `inet6` → 6), and the prefix length must be an `int` (not `bool`) from 0 to 32 or 0 to 128.
+  Interface indexes must be positive integers, names must pass the interface-name
+  validator, and scopes must be short lowercase tokens.
+- Local addresses and DNS configuration servers use `str(ipaddress.ip_address(...))`
+  normalization. The exact IPv4-mapped IPv6 spelling can differ between Python
+  patch versions (`::ffff:c000:201` and `::ffff:192.0.2.1` are equivalent). The
+  address remains IPv6, with its original prefix. Consumers should compare parsed
+  addresses rather than assume a spelling across Python versions. Address lookup
+  deduplicates normalized addresses; its existing AI_V4MAPPED filtering is unchanged.
+- An invalid interface or address entry is counted (`rejected_interface_count`,
+  `rejected_address_count`) instead of guessed or silently dropped; the valid entries
+  are kept. In the snapshot this gives `PARTIAL` with `parsing_failed` for the field
+  `interfaces` or `addresses`. Malformed JSON is a `ParsingError` (`FAILED`).
+- Both iproute2 JSON collectors reject more than 32 nested objects/arrays before
+  decoding, including nesting in unknown fields. The top-level list counts as
+  level 1. Strings and escaped quotes do not count as containers; `json.loads`
+  still validates syntax. Observed address and statistics output uses four levels.
+- Other address families are counted in `unrecognized_address_count` (not an error).
+  Unknown JSON keys are ignored. A missing `addr_info` list rejects the interface: it
+  is never reported as "no addresses".
+- `flags` holds only the reported keys `dynamic`, `temporary`, `deprecated`,
+  `tentative`, `dadfailed`, `secondary`, `noprefixroute`, and `mngtmpaddr`. `dynamic`
+  means a limited lifetime; it does not prove DHCP.
+- MAC addresses, broadcast addresses, MTU, and link flags are not collected.
+- When every interface entry was rejected, nothing usable is left and the section is
+  `FAILED` with `parsing_failed`. Empty JSON objects (printed by some iproute2 versions)
+  are ignored.
+- Command errors and the time budget behave as for the other sections.
+- In schema 2, `"local_addresses"` is always a result object for collected snapshots
+  (`not_collected` when not requested); `null` only means a snapshot built by older code.
+- The routing section's single address (`get_ip()`) is unchanged; the two sections are
+  collected at different moments and are not merged.
+
+### DNS configuration
+
+`get_dns_configuration()` (and `include_dns_configuration=True` in the snapshot)
+describes the local resolver configuration. It sends no DNS query and is separate from
+the DNS query, DNS latency and address lookup tests.
+
+- **Source:** the fixed path `/etc/resolv.conf`. When it is a symbolic link, one link
+  level to a well-known resolver file is accepted (`/run/systemd/resolve/stub-resolv.conf`,
+  `/run/systemd/resolve/resolv.conf`, `/usr/lib/systemd/resolv.conf`,
+  `/lib/systemd/resolv.conf`, `/run/NetworkManager/resolv.conf`,
+  `/run/NetworkManager/no-stub-resolv.conf`, `/run/resolvconf/resolv.conf`,
+  `/run/netconfig/resolv.conf`, `/run/connman/resolv.conf`). The file is
+  opened non-blocking without following further links, checked through its open
+  descriptor (regular files only, so a FIFO cannot block), read at most 64 KiB, and
+  decoded as UTF-8; the descriptor is always closed. `resolv_conf_source` names the file
+  that was read. The whole file is never stored.
+- **resolv.conf rules** (resolv.conf(5) and the glibc reader): lines end only at a
+  newline, the keyword must start in the first column, and values are separated by spaces
+  and tabs only; `#` and `;` start comment lines; `nameserver`
+  lines are kept in order (glibc uses at most the first three); `search` and `domain`
+  replace each other and the last one wins (`domain X` means the search list `[X]`;
+  `search .` means none). Other keywords (`options`, `sortlist`, unknown ones) are not
+  collected. Invalid nameserver addresses and search domains are counted
+  (`rejected_nameserver_count`, `rejected_search_count`) and give `PARTIAL`.
+- **systemd-resolved:** only when the file is a systemd-resolved file *and* a
+  `systemd-resolved` process is already visible in `/proc` is the read-only command
+  `resolvectl dns` run. A D-Bus call could otherwise start a stopped service, and a
+  diagnostic must not change the system. When the process is not seen, the result is
+  `PARTIAL` with `dependency_unavailable` for `resolver_servers`. `global_servers` and `link_servers`
+  (`interface_index`, `interface_name`, `servers`) are what systemd-resolved reports;
+  they do not prove which server a single query uses. Entries with a port or a `#name`
+  suffix are counted in `unsupported_server_count`. When `resolvectl` is missing,
+  cannot reach systemd-resolved, fails, or the time budget runs out, the resolv.conf
+  data is kept and the section is `PARTIAL` with an issue for `resolver_servers`.
+- **Limits of "effective":** the search list ignores the `LOCALDOMAIN` and `RES_OPTIONS`
+  environment variables and glibc's fallback to the host's domain; an empty nameserver
+  list means glibc falls back to the local host. One invalid UTF-8 byte (even in a
+  comment) makes the whole file `file_invalid_encoding`.
+- **Privacy:** nameserver and resolver addresses, search domains (often internal domain
+  names) and interface names are sensitive network inventory, like the other exported data.
+- **No guessing:** a loopback nameserver (`127.0.0.53`, `127.0.0.1`, `::1`) is reported
+  as an address. It is not taken as proof that systemd-resolved, or any other DNS
+  software, is running.
+- **File errors** have their own codes: `file_missing` (`UNAVAILABLE`, also for a broken
+  link), `file_permission_denied`, `file_unsafe` (not a regular file, or a link to
+  another place), `file_too_large`, `file_invalid_encoding`, `file_read_failed`
+  (`FAILED`).
+
+### Interface statistics
+
+`get_interface_statistics()` (and `include_interface_statistics=True` in the snapshot)
+runs one read-only command, `ip -j -s link show`, and decodes it with `json`.
+
+| Model | Fields |
+| --- | --- |
+| `InterfaceStatisticsReport` | `interfaces`, `rejected_interface_count` |
+| `InterfaceStatistics` | `interface_index`, `interface_name`, `mtu`, `operational_state`, `administrative_up`, `lower_up`, `rx`, `tx`, `statistics_source`, `invalid_field_count` |
+| `TrafficCounters` | `bytes`, `packets`, `errors`, `dropped` |
+
+- **Counters are cumulative** since they were last reset (usually since the interface
+  was created or the system started). A single value does not show when traffic, errors
+  or drops happened; no rate, delta or judgement is computed. Errors or drops above 0,
+  `LOWER_UP`, `UNKNOWN` state or an MTU value are observations, not faults.
+- **stats64** is used when present; otherwise the older 32-bit `stats` block (which can
+  wrap around) is used. `statistics_source` tells which one; the two are never mixed.
+- **Missing, invalid and zero are different:** a missing field, counter, direction or
+  flags list is `None`; an invalid one (wrong type, `bool`, negative, larger than
+  2^64−1, non-positive MTU, malformed state or flags) is `None` and counted in
+  `invalid_field_count`, which makes the snapshot section `PARTIAL` (`parsing_failed`,
+  field `fields`); 0 is a value. Invalid interface identities are counted in
+  `rejected_interface_count` (field `interfaces`).
+- **Flags:** from a valid list, `administrative_up` is whether `UP` is present and
+  `lower_up` whether `LOWER_UP` is present. Without a flags list both are `None`.
+- **Operational state** is kept as reported (`UP`, `DOWN`, `UNKNOWN`, `LOWERLAYERDOWN`,
+  …); an unknown but well-formed value is kept, never turned into `DOWN`.
+- **Collection time** is the section's `started_at`/`finished_at`. Interface
+  statistics, local addresses and NetworkManager states are read by separate commands
+  at different moments; they are not an atomic kernel snapshot and are not merged.
+- MAC, broadcast and permanent addresses, queue details and other counters are not
+  collected.
+
+### Time budget
+
+`collect_diagnostic_snapshot(..., time_budget=30)` limits the whole request. The
+value must be an `int` or `float` above 0 and at most
+`MAX_SNAPSHOT_TIME_BUDGET_SECONDS` (600); `bool`, NaN, infinities, strings and larger
+numbers raise `ValidationError` before anything runs. This validation is separate from
+the per-command timeout limit (at most 60 s, 10–15 s per command form).
+
+- One `time.monotonic()` deadline (`start + time_budget`) is computed once per call and
+  passed to every operation and every command; it is never stored globally. Wall-clock
+  changes do not affect it.
+- The collector checks the deadline before each operation. An operation that cannot
+  start is `NOT_COLLECTED` with `time_budget_exhausted` and has no timing.
+- `run_command(..., deadline=...)` checks the remaining time after resolving the
+  executable, right before starting the process: with no time left nothing starts
+  (`TimeBudgetExhaustedError`); otherwise the timeout is
+  `min(command timeout, remaining time)`, never rounded up. A timeout at a limit that the
+  budget shortened raises `TimeBudgetTimeoutError` (`time_budget_interrupted`). When
+  both limits are equal, it is reported as the command's own timeout (`command_timeout`).
+- Inside multi-command operations every command checks the deadline. For example,
+  when IPv4 completes and the budget runs out before IPv6 starts, the address lookup is
+  `PARTIAL`: the IPv4 addresses are kept and the IPv6 family is `skipped` with
+  `time_budget_exhausted` (not a failed DNS lookup). The DNS latency test runs `dig` once;
+  it has no repetitions, so there is no partial series.
+- Completed results are never discarded. `snapshot.time_budget_seconds` holds the
+  requested budget, and `snapshot.time_budget_exhausted` tells whether any operation was
+  not started or was stopped because of it. `duration_seconds` is the actual collection time.
+- Optional system information is read first; it is skipped only when the budget has
+  already run out, and a started file read is not interrupted.
+- The budget can be exceeded slightly: executable resolution, process start, and safe
+  cleanup of a stopped command (SIGTERM, up to 1 s grace, SIGKILL, about 0.2 s polling,
+  and up to 5 s more for an unkillable process) are not cut short. Safe cleanup takes
+  priority over an exact deadline; there is no real-time guarantee.
+- Running out of time budget is not a network problem.
+
+Without a budget, the default request has a theoretical worst case of about 200 s of
+command timeouts plus cleanup. A budget of about 60 s is a reasonable choice for an
+interactive user interface; the Python default stays `None` for compatibility.
 
 Negative network observations are collected results, not collection failures: total
 packet loss, a name that is not resolved, NXDOMAIN or SERVFAIL from a received DNS
@@ -324,12 +605,31 @@ snapshot after changes.
 
 ### Serialization
 
-`snapshot_to_dict(snapshot)` revalidates the snapshot, including nested values, and
+`snapshot_to_dict(snapshot, schema_version=1)` revalidates the snapshot, including nested values, and
 builds new dicts and lists from explicit per-model field lists. Enums become their
 values, timestamps ISO 8601 strings, and tuples lists; `None` is kept. Non-finite numbers
 and integers beyond 2**53 − 1 are rejected with `ValueError` instead of being changed,
 so `json.dumps(data, allow_nan=False)` succeeds for every valid snapshot. Nothing is
 written to disk, logged, or sent; there is no deserialization.
+
+Export schemas:
+
+| | Schema 1 (default) | Schema 2 (`schema_version=2`) |
+| --- | --- | --- |
+| `schema_version` field | `1` | `2` |
+| Issue codes | The original nine codes; structured codes are mapped (see the table in [Structured error codes](#structured-error-codes)). A mapped code that schema 1 does not allow for the status becomes `measurement_failed`. | All structured codes |
+| Issue `field` | Routing fields only | Routing fields, `ipv4`, `ipv6` |
+| Address lookups | `COMPLETED` value `{hostname, execution_status, ipv4_addresses, ipv6_addresses}`. A partial or failed lookup is exported as a failure of the whole lookup with `value: null`, using the status and code of the first failed family, so the addresses of a completed family are not exported. | `PARTIAL` is supported. Value `{hostname, ipv4, ipv6}`, each family `{status, addresses, error_code}`; a completed empty family has `addresses: []`, a failed family `addresses: null`. |
+| Other sections | unchanged | same fields as schema 1 |
+| Local IP configuration | not exported | top-level `"local_addresses"` result (`null` when the snapshot has none) with value `{interfaces: [{interface_index, interface_name, addresses: [{family, address, prefix_length, scope, flags}], rejected_address_count, unrecognized_address_count}], rejected_interface_count}` |
+| DNS configuration | not exported | top-level `"dns_configuration"` result (`null` when the snapshot has none) with value `{resolv_conf_source, nameservers, search_domains, rejected_nameserver_count, rejected_search_count, global_servers, link_servers: [{interface_index, interface_name, servers}], unsupported_server_count}` |
+| Interface statistics | not exported | top-level `"interface_statistics"` result (`null` when the snapshot has none) with value `{interfaces: [{interface_index, interface_name, mtu, operational_state, administrative_up, lower_up, rx, tx, statistics_source, invalid_field_count}], rejected_interface_count}`; `rx`/`tx` are `{bytes, packets, errors, dropped}` with each counter as a **decimal string** (64-bit counters can exceed the JSON safe integer range) or `null` |
+| Time budget | not exported; budget codes are mapped (`time_budget_interrupted` → `command_timeout`, `time_budget_exhausted` → `dependency_unavailable`); a requested operation that was not started is exported as `UNAVAILABLE`, never as completed or `not_requested`; a timed-out result that also has a part not started becomes `FAILED` with `measurement_failed` | top-level `"time_budget": {"requested_seconds": number or null, "exhausted": bool}`; family status `skipped`; the internal monotonic deadline is never exported |
+
+Any other `schema_version` (including `"2"`, `2.0`, or `True`) raises `ValueError`.
+Both schemas use the same field allowlists and privacy rules; local system information
+is exported by neither. `DiagnosticSnapshot.schema_version` stays `1`: it versions the
+in-memory model, while the export schema is chosen at export time.
 
 Exported fields per model:
 
@@ -424,13 +724,13 @@ list), `stdout`, `stderr`, `return_code`, and `duration_seconds` measured with
 ### Execution model
 
 - **Allowlist.** `arguments[0]` must be a bare name in `COMMAND_POLICIES`: `ip`, `ss`,
-  `nmcli`, `hostname`, `ping`, `getent`, `dig`. Paths, other programs, and privilege tools
+  `nmcli`, `hostname`, `ping`, `getent`, `dig`, `resolvectl`. Paths, other programs, and privilege tools
   such as `sudo` are rejected with `ValidationError`. The tool never raises privileges.
 - **Argument grammar.** Each call must match one complete form listed below.
   All tokens are required, in the order shown. Arguments may not contain control
   characters, and there are at most 32 arguments of at most 512 characters.
 - **Timeout and exit codes.** The timeout must be greater than 0 and at most the
-  command's own maximum (10 s for `ip`, `ss`, `nmcli`, `hostname`; 15 s for `ping`,
+  command's own maximum (10 s for `ip`, `ss`, `nmcli`, `hostname`, `resolvectl`; 15 s for `ping`,
   `getent`, `dig`), and never above 60 s. `allowed_codes` must be a non-empty tuple of
   integers. Invalid values raise `ValidationError` before anything is started.
 - **Trusted directories.** The command is looked up only in `/usr/bin`, `/usr/sbin`,
@@ -461,6 +761,8 @@ are decimal integers from 1 to 999 without leading zeros.
 ```text
 ip -4 route
 ip -4 -o addr show dev IFACE
+ip -j address show
+ip -j -s link show
 ss -H -tuln
 nmcli -t -e yes -f DEVICE,STATE device status
 nmcli -t -e yes -f DEVICE,TYPE,STATE,CONNECTION device status
@@ -469,6 +771,7 @@ ping -n -c COUNT -W WAIT HOST
 getent hosts HOST
 getent ahostsv4 HOST
 getent ahostsv6 HOST
+resolvectl dns
 dig -r +time=3 +tries=1 +stats -q HOST
 ```
 
@@ -483,7 +786,7 @@ read so far (never more than the limits).
 | --- | --- | --- |
 | stdout `ip`, `ss` | 3 MiB | about 30,000 route or socket lines |
 | stdout `nmcli` | 1 MiB | terse output, one line per device |
-| stdout `ping`, `getent`, `dig` | 256 KiB | outputs are far below 64 KiB |
+| stdout `ping`, `getent`, `dig`, `resolvectl` | 256 KiB | bounded query and resolver output |
 | stdout `hostname` | 64 KiB | output is under 256 bytes |
 | stderr, every command | 64 KiB | diagnostic text |
 | stdout and stderr together | 4 MiB | hard memory ceiling |
@@ -518,14 +821,18 @@ characters with a trailing `...`, or `exit code N` when stderr is empty. The ful
 | Exception | Parent | Cause | Snapshot status |
 | --- | --- | --- | --- |
 | `ValidationError` | `DiagnosticError` | Rejected before any command started (unknown command, argument, timeout, `allowed_codes`) | not caught: programming error |
-| `CommandNotFoundError` | `CommandError` | Not found in any trusted directory | `UNAVAILABLE`, `command_unavailable` |
-| `CommandUntrustedError` | `CommandNotFoundError` | Found, but every candidate fails the owner, mode, or type checks | `UNAVAILABLE`, `command_unavailable` |
+| `CommandNotFoundError` | `CommandError` | Not found in any trusted directory | `UNAVAILABLE`, `command_not_found` |
+| `CommandUntrustedError` | `CommandNotFoundError` | Found, but every candidate fails the owner, mode, or type checks | `UNAVAILABLE`, `command_untrusted` |
 | `CommandTimeoutError` | `CommandError` | Timeout; process group stopped | `TIMEOUT`, `command_timeout` |
-| `CommandExecutionError` | `CommandError` | Exit code not in `allowed_codes` (also death by signal) | `FAILED`, `command_failed` |
-| `CommandPermissionError` | `CommandExecutionError` | Not executable by the current user | `FAILED`, `command_failed` |
-| `CommandStartError` | `CommandExecutionError` | Other `OSError` or `SubprocessError` at start (for example too many open files) | `FAILED`, `command_failed` |
-| `CommandOutputLimitError` | `CommandExecutionError` | An output limit was exceeded; process group stopped | `FAILED`, `command_failed` |
-| `CommandIncompleteOutputError` | `CommandExecutionError` | An output pipe stayed open after the main process exited | `FAILED`, `command_failed` when the exception reaches the snapshot collector |
+| `CommandExecutionError` | `CommandError` | Exit code not in `allowed_codes` (also death by signal) | `FAILED`, `command_execution_failed` |
+| `CommandPermissionError` | `CommandExecutionError` | Not executable by the current user | `FAILED`, `command_permission_denied` |
+| `CommandStartError` | `CommandExecutionError` | Other `OSError` or `SubprocessError` at start (for example too many open files) | `FAILED`, `command_start_failed` |
+| `CommandOutputLimitError` | `CommandExecutionError` | An output limit was exceeded; process group stopped | `FAILED`, `command_output_limit_exceeded` |
+| `CommandIncompleteOutputError` | `CommandExecutionError` | An output pipe stayed open after the main process exited | `FAILED`, `command_incomplete_output` |
+| `TimeBudgetExhaustedError` | `CommandError` | A `deadline` was given and no time was left; no process was started | `NOT_COLLECTED`, `time_budget_exhausted` |
+| `TimeBudgetTimeoutError` | `CommandTimeoutError` | The command timed out at a limit shortened by the `deadline` | `TIMEOUT`, `time_budget_interrupted` |
+
+Schema 1 exports map these codes to `command_unavailable` and `command_failed` as before.
 
 `CommandError.arguments`, `stdout`, `stderr`, and `reason` can contain sensitive data
 (host names, addresses, command output). Do not write them to logs or serialize them;
@@ -574,7 +881,7 @@ Error messages show at most the first 64 characters of a rejected value, with
 control characters escaped and `...` marking a truncated value.
 
 Validation happens immediately before each command: `dns_run()`, `ipv_check()`,
-and `dns_latency()` validate the host; `dns_latency()` passes it to dig after `-q`.
+`lookup_addresses()`, and `dns_latency()` validate the host; `dns_latency()` passes it to dig after `-q`.
 Ping validates its target, and the gateway read from the routing table must be an
 IPv4 address. `get_ip()` runs `ip ... addr show dev` only with an interface name
 that the route parser has validated. Command output is validated by `parsers.py`
@@ -663,7 +970,8 @@ The call itself produces no terminal output and asks for no input. It executes
 one normal three-packet ping; the same interface can supply a GUI. Supported target
 keys remain `localhost`, `gateway`, `internet`, and `google.com`. `ping_target()`
 and `parsers.parse_ping_statistics()` provide measurements without the additional analyses.
-DNS uses `dns_query()`, `dns_latency()`, and `ipv_check()` for structured results;
+DNS uses `dns_query()`, `dns_latency()`, and `lookup_addresses()` (legacy:
+`ipv_check()`) for structured results;
 network collection/parsing and `analysis` functions can likewise be called directly.
 
 DNS and network command failures continue to raise shared `CommandError`
@@ -706,7 +1014,7 @@ A failed parse carries no partial measurement values; ping keeps the raw output.
 | --- | --- |
 | `parse_ping_statistics(output, target)` | Packet counts are ASCII integers, at least one packet was sent, and received ≤ sent. Loss is 0-100% and within one percentage point of the counts (this covers iputils `%g`, macOS `%.1f`, and BusyBox integer rounding). RTT values are non-negative decimals (no NaN, infinity, or exponent) with min ≤ avg ≤ max. Duplicate replies (`+N duplicates`) are not counted as received. An `+N errors` count must be an integer and is returned as `icmp_errors`. Complete loss without an RTT line is a completed measurement with `None` RTT values; an RTT line without received packets, received packets without an RTT line, or repeated statistics lines are errors. Four RTT values are required. |
 | `parse_getent_hosts(output)` | Every address must be a valid IPv4 or IPv6 address; returns the first one or `None`. |
-| `parse_getent_addresses(output, version)` | Returns unique addresses of one version; invalid and other-version lines are skipped. IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`, returned by `getent ahostsv6` for IPv4-only names) are not IPv6 addresses and are skipped. |
+| `parse_getent_addresses(output, version)` | Returns unique addresses of one version; invalid and other-version lines are skipped. IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) represent IPv4-only AI_V4MAPPED lookup results and are skipped in this IPv6 lookup. They remain IPv6 observations in Local IP Configuration. |
 | `parse_dig_output(output, hostname)` | Requires a response code (`[A-Z][A-Z0-9]*`); the answer count is an integer and the query time a non-negative decimal in `msec`. A present but invalid value or conflicting repeated values are errors; an absent value is `None`. The response code and the query time stay separate. |
 | `parse_ss_output(lines)` | Ports are `*` or 0-65535; addresses are `*`, IPv4, or IPv6, optionally with a `%interface` scope inside or after the brackets. Empty lines and a `Netid` header are skipped; any other line that does not match raises `ParsingError`, so a partial socket list is never shown as complete. |
 | `parse_nmcli_output(lines)`, `parse_nmcli_states(output)` | Empty lines are skipped. A line with a wrong field count or an empty device or state raises `ParsingError("Unrecognized line in nmcli output")`. Empty type and connection fields are allowed. |
@@ -719,7 +1027,8 @@ Analysis rejects implausible input: service suggestions only use ports 1-65535
 (int or decimal string), and latency and RTT-range classifiers raise `ValueError`
 for negative, non-finite, or reversed values.
 
-DNS server information is not part of the current functionality and is not parsed.
+DNS server configuration is collected separately by `parse_resolv_conf()` and
+`parse_resolvectl_dns()`; it is not inferred from the dig response-time measurement.
 
 ## Measurement limits
 
@@ -861,7 +1170,8 @@ CI also runs the tests in reverse order to detect order dependencies (see
 - The package is not published to PyPI, and building it requires setuptools, which pip
   downloads from PyPI when it is not already available.
 - A diagnostic snapshot is collected sequentially and is not atomic; it cannot be
-  cancelled as a whole and has no overall time limit. With the current per-command
-  timeouts the default request can take about 200 seconds in the worst case; this is an
-  estimate, not a guaranteed upper bound.
+  cancelled as a whole. An optional `time_budget` supplies a shared deadline. Without
+  one the default request can take about 200 seconds in command timeouts plus cleanup;
+  this is an estimate, not a guaranteed upper bound. Synchronous reads, process start
+  and safe cleanup can exceed a requested budget.
 - Open diagnostic limitations are listed in [known issues](tests/KNOWN_ISSUES.md).

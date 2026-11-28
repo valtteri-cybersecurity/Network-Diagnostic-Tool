@@ -4,7 +4,8 @@ from datetime import datetime
 from typing import Optional
 
 from network_diagnostic.core.models import (
-    DnsAddressResult, DnsLatencyResult, DnsQueryResult, ExecutionStatus,
+    COLLECTION_ISSUE_MESSAGES, AddressFamilyResult, DnsAddressResult, DnsLatencyResult, DnsQueryResult,
+    ExecutionStatus,
     LatencyAnalysis, ListeningSocket, NetworkInterface, PacketLossStatus, PingResult, ServiceInfo, SocketCounts,
 )
 
@@ -28,6 +29,19 @@ def printable(value) -> str:
         else:
             characters.append(repr(character)[1:-1])
     return "".join(characters)
+
+
+def error_cause(error_code) -> Optional[str]:
+    """Return the controlled description of a structured error code, or None."""
+    if type(error_code) is not str or error_code not in COLLECTION_ISSUE_MESSAGES:
+        return None
+    return COLLECTION_ISSUE_MESSAGES[error_code]
+
+
+def display_error_cause(error_code, label="Cause") -> None:
+    cause = error_cause(error_code)
+    if cause is not None:
+        print(f"{label:<10}: {cause}")
 
 
 def clear_screen() -> None:
@@ -205,6 +219,9 @@ def display_ping_report(result: PingResult) -> None:
             print(f"{key:<20}: {value}")
     if result.error is not None:
         print(f"{'error':<20}: {printable(result.error)}")
+    cause = error_cause(result.error_code)
+    if cause is not None:
+        print(f"{'cause':<20}: {cause}")
 
     print()
     latency = result.latency_analysis if result.latency_analysis is not None else "Not available"
@@ -223,9 +240,10 @@ def dns_query_output(result: DnsQueryResult):
     print(f"Hostname  : {result.hostname or 'Unknown'}")
     print(f"Execution : {result.execution_status.value}")
     print(f"Status    : {status}")
-    print(f"IP address: {result.ip_address or 'No address found'}")
+    print(f"IP address: {printable(result.ip_address or 'No address found')}")
     if result.error is not None:
         print(f"Error     : {printable(result.error)}")
+    display_error_cause(result.error_code)
     print()
 
 
@@ -239,6 +257,7 @@ def dns_latency_output(result: DnsLatencyResult, analysis: Optional[LatencyAnaly
     print(f"Resolved  : {resolved}")
     if result.error is not None:
         print(f"Error     : {printable(result.error)}")
+    display_error_cause(result.error_code)
 
     if latency is None:
         print("Latency   : Measurement unavailable")
@@ -264,25 +283,71 @@ def dns_latency_output(result: DnsLatencyResult, analysis: Optional[LatencyAnaly
     print()
 
 
+def display_address_family(label: str, family: AddressFamilyResult) -> None:
+    """Show one family: found addresses, a completed empty lookup or a failure."""
+    if family.execution_status is ExecutionStatus.COMPLETED:
+        if family.addresses:
+            print(f"{label} addresses:")
+            for address in family.addresses:
+                print(f"  - {printable(address)}")
+        else:
+            # A completed empty lookup is an observation, not an error. It
+            # does not prove that the name does not exist.
+            print(f"{label} addresses: None found")
+        return
+
+    if family.execution_status is ExecutionStatus.SKIPPED:
+        # Not started because the time budget ran out: not a failed lookup.
+        print(f"{label} addresses: Not looked up (skipped)")
+    else:
+        print(f"{label} addresses: Unavailable ({family.execution_status.value})")
+    cause = error_cause(family.error_code)
+    if cause is not None:
+        print(f"  Cause : {cause}")
+    if family.error is not None:
+        print(f"  Error : {printable(family.error)}")
+
+
+def display_legacy_address_list(label: str, addresses, completed: bool) -> None:
+    if addresses:
+        print(f"{label} addresses:")
+        for address in addresses:
+            print(f"  - {printable(address)}")
+    elif completed:
+        print(f"{label} addresses: None found")
+    else:
+        print(f"{label} addresses: Unavailable")
+
+
 def ipv_check_output(result: DnsAddressResult):
     print(f"Hostname : {result.hostname or 'Unknown'}")
     print(f"Execution: {result.execution_status.value}")
     # An empty list is a negative answer only when the lookup completed.
-    empty = "None found" if result.execution_status is ExecutionStatus.COMPLETED else "Unavailable"
-    if result.ipv4_addresses:
-        print("IPv4 addresses:")
-        for address in result.ipv4_addresses:
-            print(f"  - {address}")
-    else:
-        print(f"IPv4 addresses: {empty}")
-    if result.ipv6_addresses:
-        print("IPv6 addresses:")
-        for address in result.ipv6_addresses:
-            print(f"  - {address}")
-    else:
-        print(f"IPv6 addresses: {empty}")
-    if result.error is not None:
-        print(f"Error    : {printable(result.error)}")
+    completed = result.execution_status is ExecutionStatus.COMPLETED
+
+    if result.ipv4 is None and result.ipv6 is None:
+        # A result without family details (older code): one shared status.
+        display_legacy_address_list("IPv4", result.ipv4_addresses, completed)
+        display_legacy_address_list("IPv6", result.ipv6_addresses, completed)
+        if result.error is not None:
+            print(f"Error    : {printable(result.error)}")
+        print()
+        return
+
+    families_completed = 0
+    for label, family, addresses in (
+        ("IPv4", result.ipv4, result.ipv4_addresses),
+        ("IPv6", result.ipv6, result.ipv6_addresses),
+    ):
+        if family is None:
+            display_legacy_address_list(label, addresses, completed)
+            continue
+        display_address_family(label, family)
+        if family.execution_status is ExecutionStatus.COMPLETED:
+            families_completed += 1
+
+    if not completed and families_completed > 0:
+        print("Result   : Partial - one address family could not be looked up")
     print()
 
 

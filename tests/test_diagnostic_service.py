@@ -13,10 +13,10 @@ from network_diagnostic.core.snapshot_serialization import snapshot_to_dict
 from network_diagnostic.core.exceptions import (
     CommandError, CommandExecutionError, CommandNotFoundError, CommandTimeoutError,
     CommandUntrustedError, CommandPermissionError, CommandStartError, CommandOutputLimitError,
-    DiagnosticError, ParsingError, ValidationError,
+    CommandIncompleteOutputError, DiagnosticError, ParsingError, ValidationError, diagnostic_error_code,
 )
 from network_diagnostic.core.models import (
-    COLLECTION_ISSUE_MESSAGES, CollectionStatus, DiagnosticSnapshot,
+    COLLECTION_ISSUE_MESSAGES, AddressFamilyResult, CollectionStatus, CommandResult, DiagnosticSnapshot,
     DnsAddressResult, DnsLatencyResult, DnsQueryResult, ExecutionStatus, LatencyAnalysis,
     ListeningPortReport, ListeningSocket, NetworkInterface, PacketLossStatus, PingResult,
     RoutingSnapshot, ServiceInfo, SocketCounts, SystemInfo, SystemInfoIssue,
@@ -241,7 +241,7 @@ def test_lookup_ip_addresses_checks_default_hostnames_in_order(monkeypatch):
     hostnames = ["google.com", "wikipedia.com", "example.com", "yle.fi"]
     reports = [DnsAddressResult(hostname=name, execution_status=ExecutionStatus.COMPLETED) for name in hostnames]
     check = Mock(side_effect=reports)
-    monkeypatch.setattr(diagnostic_service.dns, "ipv_check", check)
+    monkeypatch.setattr(diagnostic_service.dns, "lookup_addresses", check)
 
     result = diagnostic_service.lookup_ip_addresses()
 
@@ -252,7 +252,7 @@ def test_lookup_ip_addresses_checks_default_hostnames_in_order(monkeypatch):
 @pytest.mark.parametrize("hostnames", [["example.org"], ("example.org", "192.0.2.1"), [], ()])
 def test_lookup_ip_addresses_accepts_list_or_tuple(hostnames, monkeypatch):
     check = Mock(side_effect=lambda name: DnsAddressResult(name, ExecutionStatus.COMPLETED))
-    monkeypatch.setattr(diagnostic_service.dns, "ipv_check", check)
+    monkeypatch.setattr(diagnostic_service.dns, "lookup_addresses", check)
 
     result = diagnostic_service.lookup_ip_addresses(hostnames)
 
@@ -267,7 +267,7 @@ def test_lookup_ip_addresses_accepts_list_or_tuple(hostnames, monkeypatch):
 ])
 def test_lookup_ip_addresses_validates_all_hostnames_before_any_command(hostnames, monkeypatch, subprocess_run):
     check = Mock(side_effect=AssertionError("No lookup may run"))
-    monkeypatch.setattr(diagnostic_service.dns, "ipv_check", check)
+    monkeypatch.setattr(diagnostic_service.dns, "lookup_addresses", check)
 
     with pytest.raises(ValidationError):
         diagnostic_service.lookup_ip_addresses(hostnames)
@@ -295,23 +295,37 @@ def test_lookup_ip_addresses_rejects_non_sequence_input(hostnames, subprocess_ru
     (ParsingError("Invalid address in getent output"), ExecutionStatus.FAILED),
 ])
 def test_lookup_ip_addresses_keeps_other_results_when_one_lookup_fails(error, status, monkeypatch):
-    first = DnsAddressResult("first.example", ExecutionStatus.COMPLETED, ["192.0.2.1"], [])
-    last = DnsAddressResult("last.example", ExecutionStatus.COMPLETED, [], ["2001:db8::1"])
-    check = Mock(side_effect=[first, error, last])
-    monkeypatch.setattr(diagnostic_service.dns, "ipv_check", check)
+    def respond(arguments, **kwargs):
+        if arguments[2] == "broken.example":
+            raise error
+        if arguments[1] == "ahostsv4":
+            return CommandResult(arguments, "192.0.2.1 STREAM x\n", "", 0, 0.0)
+        return CommandResult(arguments, "", "", 2, 0.0)
+
+    runner = Mock(side_effect=respond)
+    monkeypatch.setattr(diagnostic_service.dns, "run_command", runner)
 
     result = diagnostic_service.lookup_ip_addresses(["first.example", "broken.example", "last.example"])
 
-    assert result[0] is first
-    assert result[2] is last
-    assert result[1] == DnsAddressResult(
-        hostname="broken.example", execution_status=status, error=str(error),
-    )
-    assert check.call_count == 3
+    for index in (0, 2):
+        assert result[index].execution_status is ExecutionStatus.COMPLETED
+        assert result[index].ipv4_addresses == ["192.0.2.1"]
+        assert result[index].ipv6_addresses == []
+    broken = result[1]
+    assert broken.hostname == "broken.example"
+    assert broken.execution_status is status
+    assert broken.error == str(error)
+    assert broken.error_code == diagnostic_error_code(error)
+    assert (broken.ipv4_addresses, broken.ipv6_addresses) == ([], [])
+    for family in (broken.ipv4, broken.ipv6):
+        assert family.execution_status is status
+        assert family.addresses is None
+        assert family.error_code == diagnostic_error_code(error)
+    assert runner.call_count == 6
 
 
 def test_lookup_ip_addresses_does_not_hide_programming_errors(monkeypatch):
-    monkeypatch.setattr(diagnostic_service.dns, "ipv_check", Mock(side_effect=TypeError("bug")))
+    monkeypatch.setattr(diagnostic_service.dns, "lookup_addresses", Mock(side_effect=TypeError("bug")))
 
     with pytest.raises(TypeError, match="bug"):
         diagnostic_service.lookup_ip_addresses(["example.org"])
@@ -329,12 +343,19 @@ def test_lookup_ip_addresses_continues_after_real_command_timeout(subprocess_run
 
     result = diagnostic_service.lookup_ip_addresses(["slow.example", "fast.example"])
 
+    timeout = "getent timed out after 10 seconds."
     assert result == [
         DnsAddressResult(
             hostname="slow.example", execution_status=ExecutionStatus.TIMEOUT,
-            error="getent timed out after 10 seconds.",
+            error=timeout, error_code="command_timeout",
+            ipv4=AddressFamilyResult(4, ExecutionStatus.TIMEOUT, None, "command_timeout", timeout),
+            ipv6=AddressFamilyResult(6, ExecutionStatus.TIMEOUT, None, "command_timeout", timeout),
         ),
-        DnsAddressResult("fast.example", ExecutionStatus.COMPLETED, ["192.0.2.10"], []),
+        DnsAddressResult(
+            "fast.example", ExecutionStatus.COMPLETED, ["192.0.2.10"], [],
+            ipv4=AddressFamilyResult(4, ExecutionStatus.COMPLETED, ["192.0.2.10"]),
+            ipv6=AddressFamilyResult(6, ExecutionStatus.COMPLETED, []),
+        ),
     ]
 
 
@@ -473,6 +494,7 @@ def test_get_routing_snapshot_keeps_hostname_when_routing_table_fails(monkeypatc
 
     assert result == RoutingSnapshot(
         hostname="workstation", routes=None, errors={"routes": "Required command not found: ip"},
+        error_codes={"routes": "command_not_found"},
     )
     route_reader.assert_not_called()
 
@@ -491,6 +513,7 @@ def test_get_routing_snapshot_keeps_route_values_when_hostname_fails(subprocess_
         hostname=None, interface="enp3s0", ip_address="192.0.2.10", gateway="192.0.2.1",
         routes=["default via 192.0.2.1 dev enp3s0 src 192.0.2.10"],
         errors={"hostname": "hostname timed out after 10 seconds."},
+        error_codes={"hostname": "command_timeout"},
     )
 
 
@@ -642,7 +665,7 @@ DEFAULT_CALLS = (
     [("routing",), ("interfaces",), ("sockets",)]
     + [("ping", alias) for alias in ALIASES]
     + [("dns_query", "google.com"), ("dns_latency", "google.com")]
-    + [("ipv_check", host) for host in DEFAULT_HOSTS]
+    + [("lookup_addresses", host) for host in DEFAULT_HOSTS]
 )
 
 
@@ -715,7 +738,7 @@ class Harness:
             "ping": ping_source,
             "dns_query": query_source,
             "dns_latency": latency_source,
-            "ipv_check": addresses_source,
+            "lookup_addresses": addresses_source,
         }
         targets = {
             "routing": (diagnostic_service, "get_routing_snapshot"),
@@ -724,7 +747,7 @@ class Harness:
             "ping": (diagnostic_service, "run_ping_diagnostic"),
             "dns_query": (diagnostic_service.dns, "dns_query"),
             "dns_latency": (diagnostic_service.dns, "dns_latency"),
-            "ipv_check": (diagnostic_service.dns, "ipv_check"),
+            "lookup_addresses": (diagnostic_service.dns, "lookup_addresses"),
         }
         for name, (owner, attribute) in targets.items():
             monkeypatch.setattr(owner, attribute, self.recorder(name))
@@ -850,7 +873,7 @@ def test_custom_request_keeps_the_requested_order_and_targets(harness):
     assert harness.calls == [
         ("routing",), ("sockets",), ("ping", "internet"), ("ping", "localhost"),
         ("dns_query", "example.com"), ("dns_latency", "example.com"),
-        ("ipv_check", "yle.fi"), ("ipv_check", "2001:db8::1"),
+        ("lookup_addresses", "yle.fi"), ("lookup_addresses", "2001:db8::1"),
     ]
     assert [r.target for r in snapshot.pings] == ["internet", "localhost"]
     assert [r.operation_id for r in snapshot.dns_addresses] == ["dns.addresses:yle.fi", "dns.addresses:2001:db8::1"]
@@ -1008,19 +1031,21 @@ OPERATIONS = [
     ("ping", lambda s: s.pings[2]),
     ("dns_query", lambda s: s.dns_query),
     ("dns_latency", lambda s: s.dns_latency),
-    ("ipv_check", lambda s: s.dns_addresses[2]),
+    ("lookup_addresses", lambda s: s.dns_addresses[2]),
 ]
 OPERATION_IDS = [name for name, _ in OPERATIONS]
+# Phase 14C.2: each exception class keeps its own structured issue code.
+# Schema 1 exports project these codes to the original ones (see the export tests).
 EXCEPTION_MAPPING = [
-    (CommandNotFoundError("nmcli missing"), S.UNAVAILABLE, "command_unavailable"),
+    (CommandNotFoundError("nmcli missing"), S.UNAVAILABLE, "command_not_found"),
     (CommandTimeoutError("timed out"), S.TIMEOUT, "command_timeout"),
-    (CommandExecutionError("exit 1"), S.FAILED, "command_failed"),
-    (CommandError("generic"), S.FAILED, "command_failed"),
-    # Phase 14C.0: hardened runner errors keep the existing snapshot contract.
-    (CommandUntrustedError("untrusted command"), S.UNAVAILABLE, "command_unavailable"),
-    (CommandPermissionError("permission denied"), S.FAILED, "command_failed"),
-    (CommandStartError("start failed"), S.FAILED, "command_failed"),
-    (CommandOutputLimitError("output limit"), S.FAILED, "command_failed"),
+    (CommandExecutionError("exit 1"), S.FAILED, "command_execution_failed"),
+    (CommandError("generic"), S.FAILED, "command_execution_failed"),
+    (CommandUntrustedError("untrusted command"), S.UNAVAILABLE, "command_untrusted"),
+    (CommandPermissionError("permission denied"), S.FAILED, "command_permission_denied"),
+    (CommandStartError("start failed"), S.FAILED, "command_start_failed"),
+    (CommandOutputLimitError("output limit"), S.FAILED, "command_output_limit_exceeded"),
+    (CommandIncompleteOutputError("incomplete"), S.FAILED, "command_incomplete_output"),
     (ParsingError("bad output"), S.FAILED, "parsing_failed"),
 ]
 
@@ -1072,7 +1097,7 @@ def test_one_failure_does_not_stop_later_operations(harness):
 def test_several_failures_are_recorded_independently(harness):
     harness.raises("sockets", ParsingError("ss"))
     harness.raises("ping", CommandNotFoundError("ping"), only="gateway")
-    harness.raises("ipv_check", CommandExecutionError("getent"), only="example.com")
+    harness.raises("lookup_addresses", CommandExecutionError("getent"), only="example.com")
     harness.returns("dns_query", query_source("google.com", execution_status=ExecutionStatus.TIMEOUT))
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
@@ -1083,8 +1108,8 @@ def test_several_failures_are_recorded_independently(harness):
         "timeout", "completed", "completed", "completed", "failed", "completed",
     ]
     assert issue_pairs(snapshot.listening_sockets) == [("parsing_failed", None)]
-    assert issue_pairs(snapshot.pings[1]) == [("command_unavailable", None)]
-    assert issue_pairs(snapshot.dns_addresses[2]) == [("command_failed", None)]
+    assert issue_pairs(snapshot.pings[1]) == [("command_not_found", None)]
+    assert issue_pairs(snapshot.dns_addresses[2]) == [("command_execution_failed", None)]
     assert issue_pairs(snapshot.dns_query) == [("command_timeout", None)]
 
 
@@ -1094,7 +1119,7 @@ EXECUTION_SOURCES = [
     ("ping", lambda s: s.pings[0], lambda alias, **f: ping_source(alias, **f)),
     ("dns_query", lambda s: s.dns_query, query_source),
     ("dns_latency", lambda s: s.dns_latency, latency_source),
-    ("ipv_check", lambda s: s.dns_addresses[0], addresses_source),
+    ("lookup_addresses", lambda s: s.dns_addresses[0], addresses_source),
 ]
 
 
@@ -1238,7 +1263,7 @@ def test_negative_dns_answers_are_completed_observations(harness, dns_status):
     harness.behaviors["dns_latency"] = lambda host: latency_source(
         host, dns_status=dns_status, resolved=False, dns_latency_ms=None, answer_count=0,
     )
-    harness.behaviors["ipv_check"] = lambda host: addresses_source(host, ipv4_addresses=[], ipv6_addresses=[])
+    harness.behaviors["lookup_addresses"] = lambda host: addresses_source(host, ipv4_addresses=[], ipv6_addresses=[])
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
 
@@ -1292,10 +1317,10 @@ INVALID_OBSERVATIONS = [
     ("dns_latency", lambda host: latency_source(host, answer_count=70000)),
     ("dns_latency", lambda host: latency_source(host, dns_status="no error")),
     ("dns_latency", lambda host: latency_source(host, dns_latency_ms=-1.0)),
-    ("ipv_check", lambda host: addresses_source(host, ipv4_addresses=["2001:db8::1"])),
-    ("ipv_check", lambda host: addresses_source(host, ipv4_addresses=("1.1.1.1",))),
-    ("ipv_check", lambda host: addresses_source(host, ipv6_addresses=None)),
-    ("ipv_check", lambda host: addresses_source("other.example")),
+    ("lookup_addresses", lambda host: addresses_source(host, ipv4_addresses=["2001:db8::1"])),
+    ("lookup_addresses", lambda host: addresses_source(host, ipv4_addresses=("1.1.1.1",))),
+    ("lookup_addresses", lambda host: addresses_source(host, ipv6_addresses=None)),
+    ("lookup_addresses", lambda host: addresses_source("other.example")),
 ]
 ACCESSORS = dict(OPERATIONS)
 
@@ -1414,7 +1439,7 @@ def test_snapshot_values_are_detached_from_the_source_objects(harness):
     harness.returns("interfaces", sources["interfaces"])
     harness.returns("sockets", sources["sockets"])
     harness.behaviors["ping"] = lambda alias: sources["ping"].setdefault(alias, ping_source(alias))
-    harness.behaviors["ipv_check"] = lambda host: sources["address"].setdefault(host, addresses_source(host))
+    harness.behaviors["lookup_addresses"] = lambda host: sources["address"].setdefault(host, addresses_source(host))
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
     expected = diagnostic_service.collect_diagnostic_snapshot()
@@ -1465,7 +1490,7 @@ def test_error_text_raw_output_and_analysis_are_not_copied(harness):
     harness.behaviors["dns_latency"] = lambda host: latency_source(
         host, error="dig says no", latency_analysis=LatencyAnalysis(latency_ms=12.5, status="OK"),
     )
-    harness.behaviors["ipv_check"] = lambda host: addresses_source(host, error="resolver text")
+    harness.behaviors["lookup_addresses"] = lambda host: addresses_source(host, error="resolver text")
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
 

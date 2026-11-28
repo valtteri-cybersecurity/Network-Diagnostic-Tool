@@ -227,8 +227,10 @@ def test_main_displays_other_address_lookups_when_one_fails(user_input, subproce
     text = capsys.readouterr().out
     failed = text[text.index("Hostname : wikipedia.com"):text.index("Hostname : example.com")]
     assert "Execution: timeout" in failed
-    assert "IPv4 addresses: Unavailable" in failed
-    assert "Error    : getent timed out after 10 seconds." in failed
+    assert "IPv4 addresses: Unavailable (timeout)" in failed
+    assert "IPv6 addresses: Unavailable (timeout)" in failed
+    assert "  Cause : Diagnostic command timed out." in failed
+    assert "  Error : getent timed out after 10 seconds." in failed
     assert text.count("  - 192.0.2.10") == 3
     assert "Hostname : yle.fi" in text
     assert user_input.call_count == 4

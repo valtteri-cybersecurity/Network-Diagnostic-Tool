@@ -18,13 +18,35 @@ UUID4 = "3f2b8c1e-9d4a-4b6e-8f10-2a7c5d9e1b34"
 UUID1 = "6fa459ea-ee8a-11e2-8f10-2a7c5d9e1b34"
 
 FAILURE_CODES = ("command_failed", "parsing_failed", "measurement_failed", "invalid_result")
+# Phase 14C.2 structured codes. FAILED and PARTIAL may combine causes of
+# different kinds (for example one address family timed out, the other failed).
+STRUCTURED_FAILURE_CODES = (
+    "command_permission_denied", "command_start_failed", "command_incomplete_output",
+    "command_output_limit_exceeded", "command_execution_failed", "dns_no_response",
+)
+UNAVAILABLE_CODES = (
+    "command_unavailable", "command_not_found", "command_untrusted", "dependency_unavailable",
+    # Phase 14C.5: a missing configuration file.
+    "file_missing",
+)
+# Phase 14C.5 local file failures.
+FILE_FAILURE_CODES = (
+    "file_permission_denied", "file_unsafe", "file_too_large", "file_invalid_encoding", "file_read_failed",
+)
+# Phase 14C.3 time budget codes: a command stopped by the budget is a timeout;
+# a part not started may accompany attempted parts of any unsuccessful status.
+TIMEOUT_CODES = ("command_timeout", "time_budget_interrupted")
+SKIPPED_CODES = ("time_budget_exhausted",)
+ANY_FAILURE_CODES = (
+    FAILURE_CODES + STRUCTURED_FAILURE_CODES + FILE_FAILURE_CODES + TIMEOUT_CODES + UNAVAILABLE_CODES + SKIPPED_CODES
+)
 ALLOWED_CODES = {
-    S.PARTIAL: FAILURE_CODES + ("command_timeout", "command_unavailable", "dependency_unavailable"),
-    S.FAILED: FAILURE_CODES,
-    S.TIMEOUT: ("command_timeout",),
-    S.UNAVAILABLE: ("command_unavailable", "dependency_unavailable"),
+    S.PARTIAL: ANY_FAILURE_CODES,
+    S.FAILED: ANY_FAILURE_CODES,
+    S.TIMEOUT: TIMEOUT_CODES + SKIPPED_CODES,
+    S.UNAVAILABLE: UNAVAILABLE_CODES + SKIPPED_CODES,
     S.UNSUPPORTED: ("unsupported_platform",),
-    S.NOT_COLLECTED: ("not_requested",),
+    S.NOT_COLLECTED: ("not_requested",) + SKIPPED_CODES,
 }
 
 
@@ -1339,12 +1361,12 @@ def test_distinct_issue_pairs_are_accepted():
     assert len(other.issues) == 2
 
 
-def test_maximum_valid_partial_routing_has_seven_codes_times_five_fields():
+def test_maximum_valid_partial_routing_has_twenty_three_codes_times_five_fields():
     issues = [issue(code, name) for code in PARTIAL_CODES for name in ROUTING_FIELD_NAMES]
 
     result = partial_routing(issues)
 
-    assert len(PARTIAL_CODES) == 7 and len(result.issues) == 35
+    assert len(PARTIAL_CODES) == 23 and len(result.issues) == 115
     with pytest.raises(ValueError):
         partial_routing(issues + [issue("invalid_result", "routes")])
 

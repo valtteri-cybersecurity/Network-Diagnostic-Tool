@@ -1,5 +1,8 @@
 from network_diagnostic.core.command_runner import run_command
-from network_diagnostic.core.exceptions import CommandError, CommandTimeoutError, DiagnosticError, ParsingError
+from network_diagnostic.core.exceptions import (
+    CommandError, CommandTimeoutError, DependencyUnavailableError, DiagnosticError, ParsingError,
+    TimeBudgetExhaustedError, diagnostic_error_code,
+)
 from network_diagnostic.core.models import CommandResult, ExecutionStatus, PingResult
 from network_diagnostic.core.network import get_gateway, get_ip_route
 from network_diagnostic.core.analysis import analyze_jitter, analyze_packet_loss, ping_latency_analyzation
@@ -15,42 +18,48 @@ PING_COUNT = 3
 PING_REPLY_WAIT = 2
 
 
-def _run_ping(target: str) -> CommandResult:
+def _run_ping(target: str, deadline=None) -> CommandResult:
     validate_host(target)
     return run_command(
         ["ping", "-n", "-c", str(PING_COUNT), "-W", str(PING_REPLY_WAIT), target],
-        allowed_codes=(0, 1), timeout=PING_TIMEOUT,
+        allowed_codes=(0, 1), timeout=PING_TIMEOUT, deadline=deadline,
     )
 
 
-def ping_localhost() -> CommandResult:
-    return _run_ping("127.0.0.1")
+def ping_localhost(deadline=None) -> CommandResult:
+    return _run_ping("127.0.0.1", deadline)
 
 
-def ping_gateway() -> CommandResult:
-    routes = get_ip_route()
+def ping_gateway(deadline=None) -> CommandResult:
+    routes = get_ip_route(deadline=deadline)
     if select_default_route(routes) is None:
-        raise DiagnosticError("No IPv4 default route found.")
+        raise DependencyUnavailableError("No IPv4 default route found.")
     gateway = get_gateway(routes)
     if gateway is None:
         # For example, a point-to-point link such as `default dev ppp0`.
-        raise DiagnosticError("The IPv4 default route has no gateway address.")
+        raise DependencyUnavailableError("The IPv4 default route has no gateway address.")
     validate_ipv4_address(gateway)
-    return _run_ping(gateway)
+    return _run_ping(gateway, deadline)
 
 
-def ping_internet_dns() -> CommandResult:
-    return _run_ping("google.com")
+def ping_internet_dns(deadline=None) -> CommandResult:
+    return _run_ping("google.com", deadline)
 
 
-def ping_internet() -> CommandResult:
-    return _run_ping("8.8.8.8")
+def ping_internet(deadline=None) -> CommandResult:
+    return _run_ping("8.8.8.8", deadline)
 
 
-def ping_target(target: str) -> PingResult:
+def ping_target(target: str, deadline=None) -> PingResult:
+    """Ping a predefined target; `deadline` is an optional time.monotonic() deadline.
+
+    When the deadline has passed before the ping starts, the result is SKIPPED
+    with error_code "time_budget_exhausted": no measurement was attempted.
+    """
     if not isinstance(target, str):
         return PingResult(
             target=str(target), error=f"Invalid ping target type: {type(target).__name__}",
+            error_code="unsupported_operation",
         )
 
     targets = {
@@ -61,33 +70,53 @@ def ping_target(target: str) -> PingResult:
     }
     ping_function = targets.get(target)
     if ping_function is None:
-        return PingResult(target=target, error=f"Unknown ping target: {target}")
+        return PingResult(
+            target=target, error=f"Unknown ping target: {target}", error_code="unsupported_operation",
+        )
 
     try:
-        result = ping_function()
+        if deadline is None:
+            result = ping_function()
+        else:
+            result = ping_function(deadline)
+    except TimeBudgetExhaustedError as error:
+        return PingResult(
+            target=target, execution_status=ExecutionStatus.SKIPPED,
+            error=str(error), error_code=diagnostic_error_code(error),
+        )
     except CommandTimeoutError as error:
+        # command_timeout, or time_budget_interrupted when the budget set the limit.
         return PingResult(
             target=target, execution_status=ExecutionStatus.TIMEOUT,
-            error=str(error), raw_output=error.stdout,
+            error=str(error), raw_output=error.stdout, error_code=diagnostic_error_code(error),
         )
     except DiagnosticError as error:
+        raw_output = ""
+        if isinstance(error, CommandError):
+            raw_output = error.stdout
         return PingResult(
-            target=target, error=str(error),
-            raw_output=error.stdout if isinstance(error, CommandError) else "",
+            target=target, error=str(error), raw_output=raw_output,
+            error_code=diagnostic_error_code(error),
         )
 
     if not result.stdout.strip() and result.stderr.strip():
-        return PingResult(target=target, error=result.stderr.strip(), raw_output=result.stdout)
+        # ping ran but reported only an error message; no measurement exists.
+        return PingResult(
+            target=target, error=result.stderr.strip(), raw_output=result.stdout,
+            error_code="measurement_failed",
+        )
 
     try:
         return parse_ping_statistics(result.stdout, target)
     except ParsingError as error:
-        return PingResult(target=target, error=str(error), raw_output=result.stdout)
+        return PingResult(
+            target=target, error=str(error), raw_output=result.stdout, error_code="parsing_failed",
+        )
 
 
-def run_ping_diagnostic(target: str) -> PingResult:
+def run_ping_diagnostic(target: str, deadline=None) -> PingResult:
     """Return measurements and analyses without interacting with a user interface."""
-    report = ping_target(target)
+    report = ping_target(target, deadline)
     report.packet_loss_status = analyze_packet_loss(report.packet_loss_percent)
 
     if report.execution_status is ExecutionStatus.COMPLETED:

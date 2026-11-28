@@ -2,6 +2,7 @@ import dataclasses
 import os
 import subprocess
 from unittest.mock import Mock
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +20,7 @@ from network_diagnostic.core.validation import MAX_ARGUMENT_LENGTH, MAX_ARGUMENT
 @pytest.fixture(autouse=True)
 def monotonic_clock(monkeypatch):
     clock = Mock(side_effect=[100.0, 100.25])
-    monkeypatch.setattr(command_runner.time, "monotonic", clock)
+    monkeypatch.setattr(command_runner, "time", SimpleNamespace(monotonic=clock))
     return clock
 
 
@@ -357,6 +358,8 @@ def test_command_policies_pin_the_allowlist_and_limits():
         "ip": (10, 3 * 1024 * 1024), "ss": (10, 3 * 1024 * 1024), "nmcli": (10, 1024 * 1024),
         "hostname": (10, 64 * 1024), "ping": (15, 256 * 1024), "getent": (15, 256 * 1024),
         "dig": (15, 256 * 1024),
+        # Phase 14C.5: only `resolvectl dns`, approved in the phase request.
+        "resolvectl": (10, 256 * 1024),
     }
 
     policies = command_runner.COMMAND_POLICIES

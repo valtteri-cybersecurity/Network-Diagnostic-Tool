@@ -61,3 +61,54 @@ class CommandOutputLimitError(CommandExecutionError):
 
 class CommandIncompleteOutputError(CommandExecutionError):
     """The main process finished, but a descendant kept an output pipe open."""
+
+
+class TimeBudgetExhaustedError(CommandError):
+    """The shared time budget of a collection ran out before the command started.
+
+    No process was started. It is a CommandError so that existing handlers of
+    command errors keep the results collected before it.
+    """
+
+
+class TimeBudgetTimeoutError(CommandTimeoutError):
+    """The command timed out at a limit shortened by the remaining time budget."""
+
+
+class DependencyUnavailableError(DiagnosticError):
+    """A diagnostic needs an observation that does not exist, such as a default route."""
+
+
+def diagnostic_error_code(error: DiagnosticError) -> str:
+    """Return a stable, controlled code for an expected diagnostic error.
+
+    The code depends only on the exception class, never on its message. The
+    most specific classes are checked first, because for example
+    CommandUntrustedError is also a CommandNotFoundError. Errors without a more
+    specific class are reported as "measurement_failed".
+    """
+    if isinstance(error, TimeBudgetExhaustedError):
+        return "time_budget_exhausted"
+    if isinstance(error, TimeBudgetTimeoutError):
+        return "time_budget_interrupted"
+    if isinstance(error, CommandUntrustedError):
+        return "command_untrusted"
+    if isinstance(error, CommandNotFoundError):
+        return "command_not_found"
+    if isinstance(error, CommandTimeoutError):
+        return "command_timeout"
+    if isinstance(error, CommandPermissionError):
+        return "command_permission_denied"
+    if isinstance(error, CommandStartError):
+        return "command_start_failed"
+    if isinstance(error, CommandIncompleteOutputError):
+        return "command_incomplete_output"
+    if isinstance(error, CommandOutputLimitError):
+        return "command_output_limit_exceeded"
+    if isinstance(error, CommandError):
+        return "command_execution_failed"
+    if isinstance(error, ParsingError):
+        return "parsing_failed"
+    if isinstance(error, DependencyUnavailableError):
+        return "dependency_unavailable"
+    return "measurement_failed"

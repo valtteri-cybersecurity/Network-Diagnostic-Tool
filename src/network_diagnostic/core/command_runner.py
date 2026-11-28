@@ -5,6 +5,7 @@ file in a trusted system directory, started without a shell in its own session
 with a minimal environment, and read with hard limits on time and output size.
 """
 
+import math
 import os
 import re
 import selectors
@@ -19,6 +20,7 @@ from typing import Callable, Optional
 from network_diagnostic.core.exceptions import (
     CommandError, CommandExecutionError, CommandIncompleteOutputError, CommandNotFoundError, CommandOutputLimitError,
     CommandPermissionError, CommandStartError, CommandTimeoutError, CommandUntrustedError,
+    TimeBudgetExhaustedError, TimeBudgetTimeoutError,
     ValidationError,
 )
 from network_diagnostic.core.models import CommandResult
@@ -90,6 +92,10 @@ COMMAND_POLICIES = {
         argument_forms=(
             ("-4", "route"),
             ("-4", "-o", "addr", "show", "dev", validate_interface_name),
+            # Read-only JSON listing of all interface addresses (phase 14C.4).
+            ("-j", "address", "show"),
+            # Read-only JSON link details and traffic counters (phase 14C.6).
+            ("-j", "-s", "link", "show"),
         ),
     ),
     "ss": CommandPolicy(
@@ -117,6 +123,11 @@ COMMAND_POLICIES = {
             ("ahostsv4", validate_host),
             ("ahostsv6", validate_host),
         ),
+    ),
+    # Read-only listing of the DNS servers that systemd-resolved reports
+    # (phase 14C.5). No other resolvectl verb is allowed.
+    "resolvectl": CommandPolicy(
+        max_timeout=10, max_stdout_bytes=256 * 1024, argument_forms=(("dns",),),
     ),
     "dig": CommandPolicy(
         max_timeout=15, max_stdout_bytes=256 * 1024,
@@ -578,9 +589,36 @@ def _translate_start_error(error: Exception, arguments: list[str], timeout: floa
     )
 
 
+def _remaining_seconds(deadline: float) -> float:
+    """Seconds left until a time.monotonic() deadline; zero or less when it has passed."""
+    return deadline - time.monotonic()
+
+
+def _validate_deadline(deadline) -> None:
+    message = "deadline must be a finite time.monotonic() value"
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+        raise ValidationError(message)
+    try:
+        finite = math.isfinite(deadline)
+    except OverflowError:
+        # An int too large for a float.
+        finite = False
+    if not finite:
+        raise ValidationError(message)
+
+
 def run_command(
     arguments: list[str], allowed_codes: tuple[int, ...] = (0,), timeout: float = 10,
+    *, deadline: Optional[float] = None,
 ) -> CommandResult:
+    """Run one allowed command form and return its result.
+
+    `deadline` is an optional time.monotonic() value shared by a whole
+    collection. When it is given, the remaining time is checked right before the
+    process starts: with no time left TimeBudgetExhaustedError is raised and
+    nothing is started; otherwise the timeout is min(timeout, remaining time).
+    A timeout at a limit shortened by the deadline raises TimeBudgetTimeoutError.
+    """
     validate_command_arguments(arguments)
     arguments = list(arguments)
     policy = _validate_command_name(arguments[0])
@@ -591,12 +629,28 @@ def run_command(
             f"timeout for {arguments[0]} must be at most {policy.max_timeout} seconds"
         )
     _validate_allowed_codes(allowed_codes)
+    if deadline is not None:
+        _validate_deadline(deadline)
 
     try:
         executable = _resolve_executable(arguments[0])
     except CommandError as error:
         _complete(error, arguments, timeout)
         raise
+
+    # The budget is checked after resolution, as close to the start as possible.
+    limited_by_budget = False
+    if deadline is not None:
+        remaining = _remaining_seconds(deadline)
+        if remaining <= 0:
+            raise TimeBudgetExhaustedError(
+                f"{arguments[0]} was not started: the time budget ran out",
+                arguments=arguments, reason="time budget exhausted", timeout=timeout,
+            )
+        if remaining < timeout:
+            # Never rounded up: the command gets only the time that is left.
+            timeout = remaining
+            limited_by_budget = True
 
     started = time.monotonic()
     try:
@@ -619,6 +673,12 @@ def run_command(
             stdout = stdout.decode("utf-8", errors="replace")
         if isinstance(stderr, bytes):
             stderr = stderr.decode("utf-8", errors="replace")
+        if limited_by_budget:
+            raise TimeBudgetTimeoutError(
+                f"{arguments[0]} was stopped when the time budget ran out after {timeout:.3f} seconds.",
+                arguments=arguments, reason=str(error), stdout=stdout, stderr=stderr,
+                timeout=timeout,
+            ) from error
         raise CommandTimeoutError(
             f"{arguments[0]} timed out after {timeout} seconds.",
             arguments=arguments, reason=str(error), stdout=stdout, stderr=stderr,
