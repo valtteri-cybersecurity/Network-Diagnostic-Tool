@@ -1,0 +1,5 @@
+NAME="Example OS"
+PRETTY_NAME="Example OS (custom build)"
+ID=example-os
+VERSION_ID=rolling
+UNRECOGNIZED_KEY="ignored data"

@@ -1,5 +1,7 @@
 from copy import deepcopy
 from datetime import datetime
+import sys
+from io import StringIO
 from unittest.mock import Mock
 
 import pytest
@@ -11,14 +13,36 @@ from network_diagnostic.core.models import (
 )
 
 
-def test_clear_screen_uses_clear_command(monkeypatch):
-    command = Mock(return_value=0)
-    monkeypatch.setattr(output.os, "system", command)
+@pytest.mark.parametrize(
+    "is_terminal, terminal_type, expected",
+    [
+        (True, "xterm-256color", "\x1b[2J\x1b[H"),
+        (True, "linux", "\x1b[2J\x1b[H"),
+        (False, "xterm-256color", ""),
+        (True, None, ""),
+        (True, "", ""),
+        (True, "dumb", ""),
+        (True, "unknown", ""),
+        (True, "unsupported-terminal", ""),
+    ],
+)
+def test_clear_screen_only_writes_to_supported_terminals(
+    is_terminal, terminal_type, expected, monkeypatch, subprocess_run, system_command,
+):
+    stdout = StringIO()
+    monkeypatch.setattr(stdout, "isatty", lambda: is_terminal)
+    monkeypatch.setattr(sys, "stdout", stdout)
+    if terminal_type is None:
+        monkeypatch.delenv("TERM", raising=False)
+    else:
+        monkeypatch.setenv("TERM", terminal_type)
 
     result = output.clear_screen()
 
     assert result is None
-    command.assert_called_once_with("clear")
+    assert stdout.getvalue() == expected
+    system_command.assert_not_called()
+    subprocess_run.assert_not_called()
 
 
 def test_display_menu_formats_title_numbered_options_and_separators(capsys):

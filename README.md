@@ -16,6 +16,8 @@ A Python command-line tool for basic network troubleshooting on Linux. It combin
 - Suggest common service names based on local port numbers.
 - Display the hostname, default-route interface, IPv4 address, gateway, and IPv4 routing table.
 - Display NetworkManager interface states and connection names.
+- Collect all observations into one structured `DiagnosticSnapshot` and export it as
+  JSON-compatible data (Python API, see [Diagnostic snapshot](#diagnostic-snapshot)).
 
 ## Requirements
 
@@ -38,13 +40,12 @@ are not installed by pip:
 | `getent` | libc-bin | Hostname and address lookups |
 | `dig` | dnsutils (bind9-dnsutils) | DNS response time |
 | `hostname` | hostname | System snapshot |
-| `clear` | ncurses-bin | Clearing the terminal (CLI only) |
 
 On Ubuntu or Debian, install them from the distribution repositories with:
 
 ```bash
 sudo apt update
-sudo apt install python3 iputils-ping iproute2 network-manager dnsutils libc-bin hostname ncurses-bin
+sudo apt install python3 iputils-ping iproute2 network-manager dnsutils libc-bin hostname
 ```
 
 Run the application as a normal user. The application itself does not require sudo.
@@ -134,13 +135,14 @@ tests/                      Tests and command-output fixtures
 | `core.ping` | UI-independent ping execution and analysis coordination |
 | `core.dns` | Hostname resolution, address lookups, and DNS measurements |
 | `core.analysis` | Socket filtering, service-name suggestions, and measurement classifications |
+| `core.snapshot_serialization` | Allowlist-based conversion of a `DiagnosticSnapshot` to JSON-compatible data |
 
 All imports are absolute package imports such as
 `from network_diagnostic.core.models import PingResult`. Module names below refer to
 these modules; `main.py` and `output.py` are in `cli/`, the engine modules in `core/`.
 
 The diagnostic engine (`network_diagnostic.core`) consists of `ping`, `dns`, `network`, `analysis`, `parsers`,
-`models`, `exceptions`, `validation`, and `command_runner`. It executes commands, parses their output,
+`models`, `exceptions`, `validation`, `command_runner`, and `snapshot_serialization`. It executes commands, parses their output,
 builds result models, and classifies measurements. It never prints, prompts,
 clears the screen, or imports `main` or `output`. Importing modules runs no commands.
 
@@ -158,7 +160,8 @@ use `parsers` and the runner; `analysis` uses models and `parsers.parse_port()`.
 `ping`, `dns`, `network`,
 `parsers`, and the runner use `validation`, which depends only on shared exceptions.
 `parsers` uses models, shared exceptions, and `validation` only. The runner uses
-models and shared exceptions.
+models and shared exceptions. `models` uses shared exceptions and `validation` to check snapshot values;
+`snapshot_serialization` uses only `models`.
 There are no engine-to-service, engine-to-CLI, or circular dependencies. A future GUI
 can call the same service functions and render the same results without CLI imports.
 
@@ -193,6 +196,30 @@ Importing the package or the service layer runs no commands and does not load th
 | `get_listening_ports()` | `ListeningPortReport(sockets, counts, services)` from one `ss` run | `CommandError`, `ParsingError` |
 | `get_routing_snapshot()` | `RoutingSnapshot(hostname, interface, ip_address, gateway, routes, errors)` | none for command or parsing failures |
 | `get_network_interfaces()` | `list[NetworkInterface]` | `CommandError`, `ParsingError` |
+| `get_system_info()` | `SystemInfo` with local Linux observations and structured issues | Expected source problems are returned in `issues` |
+| `collect_diagnostic_snapshot(...)` | `DiagnosticSnapshot`, see [Diagnostic snapshot](#diagnostic-snapshot) | `ValidationError` (before any command) |
+
+### Local Linux system information
+
+`get_system_info()` collects the operating system, kernel release and version, CPU
+architecture, hostname, Python version, and available distribution fields. It uses
+`os.uname()`, `platform.python_version()`, and a bounded UTF-8 read of
+`/etc/os-release`. The standard `/usr/lib/os-release` file is used when the primary
+file is missing or points to that standard location. Distribution fields come from
+the file without guessing missing values or relying on a list of known distributions.
+No external command, network connection, or elevated permission is required.
+
+A missing value is `None`. Invalid values and unavailable sources have structured
+issues, and other available fields are retained. Raw file contents are not returned
+as diagnostic errors. Treat the hostname as potentially identifying information.
+The distribution identifies the running environment, which may be a container.
+In a container the reported kernel can come from the host. The collector does not
+identify the host distribution, container runtime, or hypervisor.
+
+The same observation is available in memory through
+`collect_diagnostic_snapshot(include_system_info=True)`. This option defaults to
+`False`. It leaves the version 1 JSON layout unchanged. The new field, including
+its hostname and issues, is outside that export.
 
 Error contract:
 
@@ -216,19 +243,310 @@ Error contract:
   `interface`, `ip_address`, and `gateway`, and as a failed gateway `PingResult`.
 - Only `CommandError` and `ParsingError` are caught. Programming errors propagate.
 
+## Diagnostic snapshot
+
+A `DiagnosticSnapshot` (`network_diagnostic.core.models`) records the observations of
+one collection run: routing, interfaces, listening sockets, pings, the DNS query, the
+DNS response time, and address lookups. It holds measured observations only; it does
+not classify problems or suggest repairs. A future Analysis Engine can refer to a
+snapshot by `snapshot_id` and to each operation by its `operation_id`.
+
+```python
+from network_diagnostic.diagnostic_service import collect_diagnostic_snapshot
+from network_diagnostic.core.snapshot_serialization import snapshot_to_dict
+
+# Local collection only: no pings, no DNS lookups.
+snapshot = collect_diagnostic_snapshot(
+    ping_targets=(), address_hostnames=(),
+    include_dns_query=False, include_dns_latency=False,
+)
+print(snapshot.routing.status, snapshot.interfaces.status)
+data = snapshot_to_dict(snapshot)  # fresh dict of JSON-compatible values
+```
+
+`collect_diagnostic_snapshot()` takes keyword arguments only:
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `ping_targets` | `DEFAULT_PING_TARGETS` (`localhost`, `gateway`, `internet`, `google.com`) | Up to four unique ping aliases, in the order given |
+| `dns_hostname` | `DEFAULT_DNS_HOSTNAME` (`google.com`) | Name for the DNS query and DNS response-time measurement |
+| `address_hostnames` | `ADDRESS_LOOKUP_HOSTNAMES` | Up to four unique names for IPv4/IPv6 address lookups |
+| `include_routing`, `include_interfaces`, `include_listening_sockets`, `include_dns_query`, `include_dns_latency` | `True` | Collect the section (must be a real `bool`) |
+| `include_system_info` | `False` | Collect local Linux system information in memory (must be a real `bool`) |
+
+Targets are passed as a list or tuple; empty ones are allowed. The whole request is
+validated (aliases, duplicates, counts, hostnames with the existing hostname validator,
+flag types) and an invalid request raises `ValidationError` before any command runs.
+Operations run one after another in a fixed order. On a platform other than Linux no
+command runs.
+
+The default request causes external network traffic: ICMP echo requests to `8.8.8.8`
+(`internet`) and `google.com`, a `getent` and a `dig` query for `google.com`, and address
+lookups for the four default names. The `gateway` ping reads the routing table again.
+Empty target tuples and `include_dns_query=False`, `include_dns_latency=False` keep the
+collection local.
+
+Each section is a `CollectionResult` with `operation_id`, `source`, `target`, `status`,
+`value`, `issues`, and per-operation `started_at`, `finished_at`, and
+`duration_seconds`. Snapshot and operation timestamps are UTC wall-clock times;
+durations come from a monotonic clock, so a wall-clock change never makes them negative.
+
+| Status | Meaning | `value` | Timing |
+| --- | --- | --- | --- |
+| `COMPLETED` | Observation collected without collection errors | required | yes |
+| `PARTIAL` | Usable observation, but identified fields failed (routing only) | required | yes |
+| `FAILED` | The command, parsing, measurement, or result validation failed | `None` | yes |
+| `TIMEOUT` | A command timed out | `None` | yes |
+| `UNAVAILABLE` | A required command is not installed | `None` | yes |
+| `UNSUPPORTED` | Not a Linux system; nothing was run | `None` | no |
+| `NOT_COLLECTED` | The section was not requested | `None` | no |
+
+Issues carry a controlled `code`, a fixed `message`, and for routing the affected
+`field`. Error categories come only from exception types, never from error texts. When
+a legacy function has already lost the exception type (ping, the routing parts, a
+failed DNS result), the generic code `measurement_failed` is used; a missing `ping` or
+`ip` command is therefore `FAILED`, not `UNAVAILABLE`. When the routing table cannot be
+read but the hostname can, routing is `PARTIAL` with `measurement_failed` for `routes`
+and `dependency_unavailable` for `interface`, `ip_address`, and `gateway`.
+
+Negative network observations are collected results, not collection failures: total
+packet loss, a name that is not resolved, NXDOMAIN or SERVFAIL from a received DNS
+reply, 0 ms, empty lists, and a missing gateway or round-trip time are `COMPLETED`.
+
+Every collected value is validated before it is stored (types, finite non-negative
+numbers, loss 0–100, received ≤ sent, DNS answer count ≤ 65535, ports, IP syntax, the
+ping alias and DNS name matching the operation target, IPv6 scopes as interface names,
+no C0/C1 control characters, integers within 2**53 − 1).
+A value that fails this check becomes `FAILED` with `invalid_result`. The snapshot holds
+detached copies without legacy error texts, raw output, or analysis fields; it is a
+mutable object owned by the caller, not tamper-proof evidence. `validate()` rechecks a
+snapshot after changes.
+
+### Serialization
+
+`snapshot_to_dict(snapshot)` revalidates the snapshot, including nested values, and
+builds new dicts and lists from explicit per-model field lists. Enums become their
+values, timestamps ISO 8601 strings, and tuples lists; `None` is kept. Non-finite numbers
+and integers beyond 2**53 − 1 are rejected with `ValueError` instead of being changed,
+so `json.dumps(data, allow_nan=False)` succeeds for every valid snapshot. Nothing is
+written to disk, logged, or sent; there is no deserialization.
+
+Exported fields per model:
+
+| Model | Fields |
+| --- | --- |
+| `RoutingSnapshot` | `hostname`, `interface`, `ip_address`, `gateway` |
+| `NetworkInterface` | `device`, `interface_type`, `state`, `connection` |
+| `ListeningSocket` | `protocol`, `state`, `local_address`, `local_port`, `peer_address`, `peer_port` (ports stay strings, `*` allowed) |
+| `PingResult` | `target`, `execution_status`, `packets_sent`, `packets_received`, `packet_loss_percent`, `min_rtt_ms`, `avg_rtt_ms`, `max_rtt_ms`, `mdev_ms`, `reachable`, `icmp_errors` |
+| `DnsQueryResult` | `hostname`, `execution_status`, `resolved`, `ip_address` |
+| `DnsLatencyResult` | `hostname`, `execution_status`, `dns_status`, `resolved`, `dns_latency_ms`, `answer_count` |
+| `DnsAddressResult` | `hostname`, `execution_status`, `ipv4_addresses`, `ipv6_addresses` |
+| `CollectionIssue` | `code`, `message` (from the fixed message table), `field` |
+
+Never exported: raw routing-table lines (`RoutingSnapshot.routes`, which stays in the
+in-memory model), `errors`/`error` texts, `raw_output`, the analysis classifications
+`packet_loss_status`, `latency_analysis`, and `rtt_range_analysis`, and suggested service
+names. The exported snapshot therefore does not contain all information of the
+in-memory `RoutingSnapshot`.
+
+Synthetic example (shortened; routing table unreadable, `nmcli` missing, local
+collection with one ping):
+
+```json
+{
+  "schema_version": 1,
+  "snapshot_id": "3f2b8c1e-6d4a-4f0b-9a7e-2c5d1e8f9a01",
+  "started_at": "2026-11-26T12:00:00+00:00",
+  "finished_at": "2026-11-26T12:00:09+00:00",
+  "duration_seconds": 2.25,
+  "routing": {
+    "operation_id": "routing", "source": "linux_routing", "target": null,
+    "status": "partial",
+    "value": {"hostname": "example-host", "interface": null, "ip_address": null, "gateway": null},
+    "issues": [
+      {"code": "measurement_failed", "message": "Diagnostic measurement did not complete.", "field": "routes"},
+      {"code": "dependency_unavailable", "message": "A required observation is unavailable.", "field": "interface"}
+    ],
+    "started_at": "2026-11-26T12:00:01+00:00", "finished_at": "2026-11-26T12:00:02+00:00",
+    "duration_seconds": 0.25
+  },
+  "interfaces": {
+    "operation_id": "interfaces", "source": "network_manager", "target": null,
+    "status": "unavailable", "value": null,
+    "issues": [{"code": "command_unavailable", "message": "Required diagnostic command is unavailable.", "field": null}],
+    "started_at": "2026-11-26T12:00:03+00:00", "finished_at": "2026-11-26T12:00:04+00:00",
+    "duration_seconds": 0.25
+  },
+  "pings": [
+    {
+      "operation_id": "ping.localhost", "source": "icmp_echo", "target": "localhost",
+      "status": "completed",
+      "value": {
+        "target": "localhost", "execution_status": "completed",
+        "packets_sent": 4, "packets_received": 4, "packet_loss_percent": 0.0,
+        "min_rtt_ms": 0.04, "avg_rtt_ms": 0.05, "max_rtt_ms": 0.07, "mdev_ms": 0.01,
+        "reachable": true, "icmp_errors": null
+      },
+      "issues": [],
+      "started_at": "2026-11-26T12:00:07+00:00", "finished_at": "2026-11-26T12:00:08+00:00",
+      "duration_seconds": 0.25
+    }
+  ],
+  "dns_query": {
+    "operation_id": "dns.query", "source": "system_resolver", "target": "google.com",
+    "status": "not_collected", "value": null,
+    "issues": [{"code": "not_requested", "message": "Diagnostic operation was not requested.", "field": null}],
+    "started_at": null, "finished_at": null, "duration_seconds": null
+  },
+  "dns_addresses": []
+}
+```
+
+Privacy and output safety:
+
+- Serialization does not anonymize. IP addresses, hostnames, interface and connection
+  names (often Wi-Fi SSIDs), the gateway, and listening sockets are sensitive network
+  inventory; share exported snapshots only deliberately.
+- JSON escaping does not make text safe for HTML, a GUI, logs, or a terminal. Text with
+  C0/C1 control characters is rejected, but other untrusted text is kept as observed,
+  including `<script>`, Unicode bidirectional controls, zero-width characters, and the
+  line separators U+2028/U+2029; every consumer must escape for its own output context.
+
 ## Command execution
 
 Network, DNS, and ping diagnostics use the UI-independent `command_runner`.
-`run_command(arguments, allowed_codes=(0,), timeout=10)` accepts a non-empty list
-of string arguments, runs without a shell, and returns `CommandResult` with
-`arguments`, `stdout`, `stderr`, `return_code`, and `duration_seconds` measured
-with `time.monotonic()`. The environment is copied with `LC_ALL=C`, and output is
-decoded as UTF-8 with invalid bytes replaced by U+FFFD; the timeout
-must be greater than 0 and at most 60 seconds. Invalid arguments (not a non-empty
-list of strings, an empty program name, or any NUL character) and invalid timeouts
-(non-numeric, boolean, zero, negative, NaN, infinite, or above 60 seconds)
-raise `ValidationError` before `subprocess.run()` is called. Later empty arguments
-and spaces are allowed.
+`run_command(arguments, allowed_codes=(0,), timeout=10)` runs one allowed command
+without a shell and returns `CommandResult` with `arguments` (a copy of the caller's
+list), `stdout`, `stderr`, `return_code`, and `duration_seconds` measured with
+`time.monotonic()`. Output is decoded as UTF-8 with invalid bytes replaced by U+FFFD.
+
+### Execution model
+
+- **Allowlist.** `arguments[0]` must be a bare name in `COMMAND_POLICIES`: `ip`, `ss`,
+  `nmcli`, `hostname`, `ping`, `getent`, `dig`. Paths, other programs, and privilege tools
+  such as `sudo` are rejected with `ValidationError`. The tool never raises privileges.
+- **Argument grammar.** Each call must match one complete form listed below.
+  All tokens are required, in the order shown. Arguments may not contain control
+  characters, and there are at most 32 arguments of at most 512 characters.
+- **Timeout and exit codes.** The timeout must be greater than 0 and at most the
+  command's own maximum (10 s for `ip`, `ss`, `nmcli`, `hostname`; 15 s for `ping`,
+  `getent`, `dig`), and never above 60 s. `allowed_codes` must be a non-empty tuple of
+  integers. Invalid values raise `ValidationError` before anything is started.
+- **Trusted directories.** The command is looked up only in `/usr/bin`, `/usr/sbin`,
+  `/bin`, `/sbin`, in this order. `$PATH` is not read and `/usr/local`, `/opt`, and home
+  directories are not searched. A candidate is accepted only if its real path (symbolic
+  links resolved) is a regular, executable file owned by root and not writable by group
+  or others, and every directory above it, including the directories of each symbolic
+  link, is owned by root and not writable by group or others. If an earlier directory
+  has an untrusted file, a later trusted one is still used. The check runs before every
+  execution and nothing is cached. The command is started from its real path with the
+  caller's name as `argv[0]`.
+- **Environment.** The command gets only `PATH=/usr/bin:/usr/sbin:/bin:/sbin`,
+  `LC_ALL=C`, and `LANG=C`. The caller's environment is not copied, so `LD_PRELOAD`,
+  `HOSTALIASES`, `RES_OPTIONS`, `LOCALDOMAIN`, `HOME`, and similar variables have no
+  effect. There is no `HOME`, so `dig` cannot read `~/.digrc`; the DNS latency test also
+  passes `-r`, which stops `dig` from reading `.digrc` from any directory.
+- **Process setup.** `shell=False`, standard input is `/dev/null`, the working directory
+  is `/`, `close_fds=True`, no `preexec_fn`, and the command runs in its own session
+  (`start_new_session=True`), so it has no controlling terminal and its whole process
+  group can be stopped.
+
+### Allowed command forms
+
+Each line is a full allowed form. There are no optional flags. `HOST` and `IFACE`
+are checked by `validate_host` and `validate_interface_name`. `COUNT` and `WAIT`
+are decimal integers from 1 to 999 without leading zeros.
+
+```text
+ip -4 route
+ip -4 -o addr show dev IFACE
+ss -H -tuln
+nmcli -t -e yes -f DEVICE,STATE device status
+nmcli -t -e yes -f DEVICE,TYPE,STATE,CONNECTION device status
+hostname
+ping -n -c COUNT -W WAIT HOST
+getent hosts HOST
+getent ahostsv4 HOST
+getent ahostsv6 HOST
+dig -r +time=3 +tries=1 +stats -q HOST
+```
+
+### Output limits
+
+stdout and stderr are read in chunks of at most 64 KiB while the command runs, so a
+command cannot fill memory or block on a full pipe. Exactly the limit is allowed;
+one byte more stops the command with `CommandOutputLimitError`, which carries the output
+read so far (never more than the limits).
+
+| Limit | Value | Reason |
+| --- | --- | --- |
+| stdout `ip`, `ss` | 3 MiB | about 30,000 route or socket lines |
+| stdout `nmcli` | 1 MiB | terse output, one line per device |
+| stdout `ping`, `getent`, `dig` | 256 KiB | outputs are far below 64 KiB |
+| stdout `hostname` | 64 KiB | output is under 256 bytes |
+| stderr, every command | 64 KiB | diagnostic text |
+| stdout and stderr together | 4 MiB | hard memory ceiling |
+
+### Timeout and stopping
+
+The timeout covers everything after the start (reading and waiting) and uses a monotonic
+deadline. When it expires, a limit is exceeded, or the runner is interrupted
+(`KeyboardInterrupt` and other exceptions), the whole process group receives `SIGTERM`,
+and after a grace period of at most 1 second `SIGKILL`; the main process is then reaped.
+`SIGKILL` is sent as soon as the main process has exited after `SIGTERM`, so descendants
+may get less than 1 second, and it is also sent if the wait is interrupted. Pipes are
+always closed. A timeout can take up to about 1 second longer than requested. After a
+normal successful run (main process reaped, both pipes closed) no signal is sent, so the
+process ID cannot be reused by mistake. If the main process ends while a descendant still holds an output pipe open,
+the runner waits at most 0.5 seconds, stops the group, and raises
+`CommandIncompleteOutputError` with bounded partial output. A process in
+uninterruptible sleep that survives `SIGKILL` is reaped by a
+background thread after 5 seconds.
+
+### Errors
+
+Technical failures are `CommandError` subclasses; they are never returned as a
+`CommandResult`, so a failed measurement is not read as a network result. `CommandError`
+keeps `arguments`, `reason`, `return_code` when available, `stdout`, `stderr`, and
+`timeout`. Original exceptions are chained. The message of a failed command, and
+`reason`, contain the first non-empty stderr line with non-printable characters
+(control and bidirectional characters) replaced by escapes such as `\x1b`, cut to 200
+characters with a trailing `...`, or `exit code N` when stderr is empty. The full
+(bounded) stderr stays in `CommandError.stderr`.
+
+| Exception | Parent | Cause | Snapshot status |
+| --- | --- | --- | --- |
+| `ValidationError` | `DiagnosticError` | Rejected before any command started (unknown command, argument, timeout, `allowed_codes`) | not caught: programming error |
+| `CommandNotFoundError` | `CommandError` | Not found in any trusted directory | `UNAVAILABLE`, `command_unavailable` |
+| `CommandUntrustedError` | `CommandNotFoundError` | Found, but every candidate fails the owner, mode, or type checks | `UNAVAILABLE`, `command_unavailable` |
+| `CommandTimeoutError` | `CommandError` | Timeout; process group stopped | `TIMEOUT`, `command_timeout` |
+| `CommandExecutionError` | `CommandError` | Exit code not in `allowed_codes` (also death by signal) | `FAILED`, `command_failed` |
+| `CommandPermissionError` | `CommandExecutionError` | Not executable by the current user | `FAILED`, `command_failed` |
+| `CommandStartError` | `CommandExecutionError` | Other `OSError` or `SubprocessError` at start (for example too many open files) | `FAILED`, `command_failed` |
+| `CommandOutputLimitError` | `CommandExecutionError` | An output limit was exceeded; process group stopped | `FAILED`, `command_failed` |
+| `CommandIncompleteOutputError` | `CommandExecutionError` | An output pipe stayed open after the main process exited | `FAILED`, `command_failed` when the exception reaches the snapshot collector |
+
+`CommandError.arguments`, `stdout`, `stderr`, and `reason` can contain sensitive data
+(host names, addresses, command output). Do not write them to logs or serialize them;
+the diagnostic snapshot does not.
+
+### Residual risks
+
+- Time of check to time of use: the file is checked and then started a few milliseconds
+  later. Replacing it in that window needs root, and then an attacker can do more
+  directly. File system ACLs and mount options are not checked.
+- Only files owned by uid 0 are trusted, and this is not configurable. In a user
+  namespace or rootless container, system files can appear as owned by `nobody`; every
+  command is then refused with `CommandUntrustedError` and reported as `UNAVAILABLE`.
+- Commands installed only in `/usr/local` or `/opt` are not found.
+- A descendant that creates its own session (`setsid`) or daemonizes escapes the process
+  group stop. A descendant that closes both output pipes and stays in the group survives a
+  successful run, because no signal is sent after a normal exit.
+- When the main process has ended but a descendant keeps a pipe open, the group is
+  signalled after the main process was reaped. If its group is empty and the process ID is
+  reused within milliseconds, the signal could in theory reach an unrelated process group.
+- Linux and other POSIX systems only (`killpg`, `start_new_session`).
 
 ## Input validation
 
@@ -241,7 +559,7 @@ raise `ValidationError(DiagnosticError)` otherwise. They never modify the value.
 | `validate_host(value)` | IPv4 and IPv6 literals and ASCII hostnames (labels of 1-63 letters, digits, and inner hyphens; at most 253 characters, plus one optional trailing dot). Single-label names and punycode are allowed. |
 | `validate_ipv4_address(value)` | Four-part dotted-decimal IPv4 addresses without leading zeros. |
 | `validate_interface_name(value)` | 1-15 ASCII letters, digits, `_`, `.`, or `-`; not starting with `-` and not `.` or `..`. |
-| `validate_command_arguments(arguments)` | A non-empty list of strings with a non-empty program name and no NUL characters. |
+| `validate_command_arguments(arguments)` | A non-empty list of at most 32 strings of at most 512 characters, with a non-empty program name and no control characters (including NUL). |
 | `validate_timeout(timeout)` | An `int` or `float` (not `bool`) greater than 0 and at most `MAX_TIMEOUT_SECONDS` (60). |
 
 `validate_host` rejects empty values, whitespace and control characters, URIs,
@@ -264,22 +582,19 @@ that the route parser has validated. Command output is validated by `parsers.py`
 
 The interface name rule is conservative: Linux allows some longer-looking or
 non-ASCII names that are rejected here. The 60-second maximum is a general upper
-bound that keeps timeouts within what `subprocess` can handle; the per-command
-timeouts described above (10 seconds) still apply.
+bound; each command has a lower maximum timeout (see [Command execution](#command-execution)),
+and the callers use 10 seconds.
 
-Technical failures raise `CommandNotFoundError`, `CommandTimeoutError`, or
-`CommandExecutionError`, all derived from `CommandError` and `DiagnosticError`.
-They retain command arguments, the reason, the return code when available,
-stdout, stderr, and the configured timeout. Timeout output, including partial
-byte output, is preserved as text. Original execution exceptions are chained.
-The runner does not print, prompt, analyze diagnostics, or import UI modules.
+Technical failures raise `CommandError` subclasses, described in
+[Command execution](#command-execution). The runner does not print, prompt, analyze
+diagnostics, or import UI modules.
 
 Ping accepts return codes 0 and 1 for diagnostic interpretation. Code 2 and other
 unexpected codes are technical failures even when stdout contains output. Getent
 accepts codes 0 and 2, so a name not found remains a normal lookup result.
 
-`output.clear_screen()` remains a separate CLI concern and is outside the
-diagnostic command runner.
+`output.clear_screen()` writes a fixed ANSI sequence only when stdout is an
+interactive terminal with a supported `TERM` family. It starts no external process.
 
 ## Diagnostic results
 
@@ -541,8 +856,12 @@ CI also runs the tests in reverse order to detect order dependencies (see
   real network behaviour or other distributions.
 - The Linux system tools listed in [Requirements](#requirements) are not installed by
   pip and must be installed separately.
-- The Dockerfile does not install the package. Running the tests in a container requires
-  installing the package (for metadata) and, to test the current source, `PYTHONPATH=/app/src`.
+- The Dockerfile installs the package in editable mode into `/opt/venv`.
+  Run tests from `/app` with `python -m pytest`.
 - The package is not published to PyPI, and building it requires setuptools, which pip
   downloads from PyPI when it is not already available.
+- A diagnostic snapshot is collected sequentially and is not atomic; it cannot be
+  cancelled as a whole and has no overall time limit. With the current per-command
+  timeouts the default request can take about 200 seconds in the worst case; this is an
+  estimate, not a guaranteed upper bound.
 - Open diagnostic limitations are listed in [known issues](tests/KNOWN_ISSUES.md).

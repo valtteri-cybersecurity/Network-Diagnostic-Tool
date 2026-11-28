@@ -266,8 +266,8 @@ Vaiheen 13 rajaukset:
   lisääminen on julkisen tietomallin muutos.
 - `output.clear_screen()` käyttää `os.system("clear")`. Komento on vakio eikä sisällä
   syötettä; muutosta ei tehty.
-- Command Runner lukee koko tulosteen muistiin. Käytettyjen komentojen tulosteet ovat pieniä,
-  joten kokorajoitusta ei toteutettu.
+- Command Runnerin tulosteen kokorajoitus on toteutettu vaiheessa 14C.0 (ks. "Vaiheen 14C.0
+  rajaukset").
 - Palvelufunktioita ei voi keskeyttää kesken komennon. Pahin kesto nykyisillä
   aikakatkaisuilla: `lookup_ip_addresses()` 80 s (oletusnimet), `get_routing_snapshot()`
   30 s, gateway-ping 20 s, muut 10 s. Keskeytys on suunniteltu vaiheeseen 24
@@ -276,6 +276,104 @@ Vaiheen 13 rajaukset:
   saavuttamattomia: `read_menu_choice(n)` palauttaa vain arvot 1..n, ja jokainen käsitellään.
 - Todellisen Linux-ympäristön hyväksyntätestaus puuttuu edelleen; ohje:
   `docs/testing/manual-acceptance-tests.md` (paikallinen, ei versionhallinnassa).
+
+Vaiheen 14 rajaukset (Diagnostic Snapshot ja sarjoitus):
+
+- Keräys on peräkkäinen eikä atominen: osiot kuvaavat eri ajanhetkiä. Kokonaiskeräystä ei voi
+  peruuttaa, eikä sillä ole kokonaisaikarajaa. Oletuspyynnön kumulatiivinen
+  aikakatkaisubudjetti on arviolta noin 200 s (reititys 30 s, nmcli ja ss 10 s kumpikin,
+  pingit 50 s, josta gateway 20 s, getent ja dig 10 s kumpikin, osoitehaut 4 × 2 × 10 s). Arvio
+  ei ole taattu kokonaiskeston yläraja.
+- Kadonneita poikkeustyyppejä ei voi palauttaa. Ping, reitityksen osat ja epäonnistuneet
+  DNS-tulokset raportoidaan yleisellä koodilla `measurement_failed`, joten esimerkiksi
+  puuttuva `ping`- tai `ip`-komento näkyy tilana FAILED eikä UNAVAILABLE. Virhetekstistä
+  ei päätellä tilaa.
+- PARTIAL on tuettu vain reititykselle. `dns.ipv_check()` on yhden nimen osalta edelleen kaikki
+  tai ei mitään (IPv4- ja IPv6-osatuloksia ei eroteta).
+- `RoutingSnapshot.routes` sisältää raakoja `ip route` -rivejä. Niitä ei viedä sarjoitettuun
+  snapshotiin (D1), joten vienti ei sisällä kaikkea muistissa olevan mallin tietoa. Rakenteinen
+  reittimalli arvioidaan erillisenä tehtävänä ennen reittien käyttöä automaattisessa
+  analyysissä.
+- Sarjoitus ei anonymisoi: IP-osoitteet, hostnamet, liitäntä- ja yhteysnimet (SSID), gateway
+  ja socketit ovat arkaluonteisia (D2). C0/C1-ohjausmerkit hylätään, mutta JSON-escapointi ei
+  tee datasta turvallista HTML-, GUI-, loki- tai päätetulostukseen. Unicoden bidi-ohjausmerkkejä
+  (U+202A–U+202E, U+2066–U+2069), nollaleveitä merkkejä (U+200B–U+200F, U+FEFF) ja
+  rivierottimia U+2028/U+2029 ei hylätä, koska yksi vihamielinen SSID muuttaisi muuten koko
+  osion virheelliseksi. Rivierottimet voivat aiheuttaa rivinvaihtoinjektion lokeissa tai
+  päätteessä, jos JSON tuotetaan asetuksella `ensure_ascii=False`. Tulevan GUI:n (vaihe 22) on
+  escapoitava tai näytettävä nämä merkit näkyvästi ennen datan renderöintiä (D3).
+- Snapshot on muuttuva ja kutsujan omistama. `validate()` tarkistaa sen uudelleen, mutta se
+  ei ole manipulaatiolta suojattu todistusaineisto.
+- Gateway-ping lukee reititystaulun uudelleen, joten se voi kuvata eri hetken kuin
+  reititysosio.
+- Command Runnerin ympäristön, `PATH`-haun ja tulosteen rajaus on ratkaistu vaiheessa 14C.0
+  (ks. "Vaiheen 14C.0 rajaukset"). Kokonaiskeräyksen aikaraja on edelleen käsiteltävä ennen
+  hallittujen korjaustoimintojen käyttöönottoa (vaiheet 17–21).
+
+Vaiheen 14C.0 rajaukset (Command Runner Security Hardening):
+
+- Resoluutio tarkistaa tiedoston ja hakemistoketjun (`stat`) ennen suoritusta, mutta
+  tarkistuksen ja `exec`-kutsun välillä on millisekunnin mittainen TOCTOU-ikkuna. Vaihto
+  ikkunassa vaatii root-oikeudet. Lisäksi tiedostojärjestelmän ACL:t, mount-asetukset ja
+  file capabilities eivät näy `stat`-tilassa. Jäännösriski on hyväksytty; `fexecve` ei sovi
+  argv[0]-/multi-call-käyttöön.
+- Vain uid 0 omistamat tiedostot ja hakemistot hyväksytään (`TRUSTED_OWNER_UIDS = (0,)`).
+  User namespace -ympäristössä, rootless-kontissa ja tässä kehityssandboxissa järjestelmän
+  tiedostot näkyvät omistajana `nobody` (uid 65534), jolloin jokainen komento hylätään
+  (`CommandUntrustedError`, snapshotissa UNAVAILABLE / `command_unavailable`). Aidot
+  komentoajot eivät siksi onnistu näissä ympäristöissä; testit ovat mockattuja, ja
+  oikean järjestelmän resoluutiotestit ohitetaan, kun `/usr/bin` ei ole uid 0 -omisteinen.
+- Luotetut hakemistot ovat `/usr/bin`, `/usr/sbin`, `/bin` ja `/sbin`. `/usr/local/*`, `/opt`
+  ja `$HOME` on jätetty pois, joten ylläpitäjän asentamaa `ping`- tai `ip`-komentoa ei
+  löydy. Jakelukohtainen polkuvalinta kuuluu alustakerrokseen (14C.2).
+- Aikakatkaisun pahin kokonaisaika on `timeout` + 1 s (`TERMINATE_GRACE_SECONDS`) ja
+  `select`-aikaviipaleen enintään noin 0,2 s viive. Kuolemattoman (D-tilan) prosessin reapaus
+  siirretään taustasäikeelle 5 s jälkeen. Kumulatiivinen aikabudjetti kasvaa
+  aikakatkaisujen määrän verran sekunnilla (vaiheen 14 arvio ei ole taattu yläraja).
+- Aikakatkaisu, rajan ylitys ja keskeytys lopettavat komennon prosessiryhmän. Jälkeläinen,
+  joka kutsuu `setsid`-funktiota tai vaihtaa ryhmää, pakenee ryhmän lopetuksesta. Lisäksi
+  `killpg` voi teoriassa osua uudelleenkäytettyyn pid-arvoon, jos ryhmä on tyhjä ja pid
+  ehditään antaa uudelleen millisekunneissa. Normaalissa onnistumisessa (pääprosessi päättynyt
+  ja molemmat putket suljettu) ryhmälle ei lähetetä signaalia, joten jälkeläinen, joka on
+  sulkenut putkensa ja jatkaa ryhmässä, jää eloon. Nykyiset komennot eivät tee näin.
+- Rajan ylitys (stdout-, stderr- tai yhteisraja) on tekninen virhe (`CommandOutputLimitError`),
+  ei mittaustulos. Poikkeuksen `stdout`/`stderr` voivat sisältää arkaluonteista dataa
+  (rajattuna), eikä niitä saa lokittaa tai sarjoittaa.
+- Vaihe 14C.1 poisti CLI:n shellin kautta tehdyn ruudun tyhjennyksen. Tyhjennys käyttää
+  kiinteää ANSI-sekvenssiä vain tuetussa interaktiivisessa päätteessä.
+- Uusille poikkeuksille ei ole omia snapshot-`IssueCode`-arvoja. `CommandPermissionError`,
+  `CommandStartError` ja `CommandOutputLimitError` näkyvät koodina `command_failed` ja
+  `CommandUntrustedError` koodina `command_unavailable`, joten syy (käyttöoikeus, käynnistysvirhe,
+  liian suuri tuloste, epäluotettava polku) katoaa. Ehdotus vaiheisiin 14C.1/14D (additiivinen
+  muutos): `command_permission_denied`, `command_untrusted`, `command_output_too_large`,
+  `command_start_failed` ja tarvittaessa `CollectionStatus`-täsmennys.
+- Komentokohtainen argumenttikielioppi on suljettu: uusi komento, lippu tai alikomento vaatii
+  `COMMAND_POLICIES`-muutoksen, testin ja Tech Leadin hyväksynnän. `dig` hyväksyy hostin vain
+  `-q`-lipun arvona.
+- `dig -r` (ei `~/.digrc`) on pakollinen Runnerin kokonaisessa dig-komentomuodossa.
+  Tuki on tarkistettu paikallisesti (`dig -h`), BIND 9.16–9.20
+  päätelty versionumerosta, ei ajettu.
+- Testaamatta: dig `.digrc`-lukeminen (T12) vaatii verkon eikä kuulu verkottomaan
+  testiajoon; D-tilan prosessin reaper-säie testataan vain mock-tasolla. Popenin `FileNotFoundError`
+  tulkitaan aina puuttuvaksi komennoksi (`CommandNotFoundError`), koska `cwd` on aina `/`.
+
+Vaiheen 14C.1 havainnot:
+
+- Jos komentoprosessi päättyy mutta putken EOF ei saavu lukuajan kuluessa, Runner
+  lopettaa ryhmän ja nostaa `CommandIncompleteOutputError`-poikkeuksen. Rajattu
+  osatulos säilyy teknisessä kontekstissa. Nykyiset prosessiryhmän ja PID:n
+  uudelleenkäytön rajoitukset koskevat yhä tätä siivouspolkua.
+- `get_system_info()` kuvaa käynnissä olevaa Linux-ympäristöä. Varalähde ja
+  tavanomainen os-release-linkki tuetaan. Poikkeavat linkkijärjestelyt ovat
+  `unsafe_file`-havaintoja. Kontin isäntäjakelua, konttia ja hypervisoria ei päätellä.
+- Snapshotin järjestelmätieto on opt-in ja vain Python-mallissa. v1 JSON ei
+  sisällä uutta kenttää. Hostname on mahdollisesti tunnistava tieto.
+- Snapshotin muiden osien virhesyy, IPv4/IPv6-osatulokset ja kokonaisaikabudjetti
+  vaativat jatkotyötä. Paikallinen suunnitelma on
+  `docs/plans/phase-14c.1-snapshot-follow-up.md`.
+- Aito järjestelmätietojen vertailu tehtiin Linux Mint 22.3:ssa. Ubuntu, Debian,
+  Fedora ja Rocky Linux tarkistettiin tässä vaiheessa vain testifixtureilla.
+  Docker-toimivuustestiä ei ajettu.
 
 Suunnitellut käsittelyvaiheet (roadmap `docs/plans/project-roadmap.md`, paikallinen):
 
@@ -286,6 +384,9 @@ Suunnitellut käsittelyvaiheet (roadmap `docs/plans/project-roadmap.md`, paikall
 | getent-tulosten tulkinnan epävarmuus | 16 |
 | Socket-osoitteiden luokittelu | 16 |
 | Palvelukutsujen keskeyttäminen | 24 |
+| Snapshot-IssueCodet Command Runnerin uusille virheluokille | 14C.2 / 14D |
+| Jakelukohtaiset luotetut hakemistot ja `/usr/local` | 14C.2 |
+| Snapshot-tekstin Unicode-ohjausmerkkien escapointi ennen renderöintiä | 22 |
 | Python 3.11-, 3.13- ja 3.14-yhteensopivuustestaus | CI (vaihe 13.2); Docker-testaus erikseen |
 
 Nykyistä diagnostiikkalogiikkaa ei ole muutettu näiden tulevien tehtävien vuoksi.
