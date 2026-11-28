@@ -19,7 +19,7 @@ SERVICE = "network_diagnostic.diagnostic_service"
 CLI = "network_diagnostic.cli"
 ENGINE_NAMES = [
     "models", "exceptions", "validation", "parsers", "command_runner", "network", "analysis",
-    "dns", "ping", "snapshot_serialization",
+    "dns", "ping", "snapshot_serialization", "system_info",
 ]
 ENGINE_MODULES = [f"{CORE}.{name}" for name in ENGINE_NAMES]
 UI_MODULES = [CLI, f"{CLI}.main", f"{CLI}.output", "network_diagnostic.__main__", "PySide6"]
@@ -366,7 +366,16 @@ def test_engine_depends_only_on_engine_and_standard_library(name):
 
 def test_cli_uses_service_layer_instead_of_engine_modules():
     assert imported_modules(f"{CLI}.main") == {SERVICE, f"{CLI}.output", f"{CORE}.exceptions"}
-    assert imported_modules(f"{CLI}.output") == {"os", "datetime", "typing", f"{CORE}.models"}
+    assert imported_modules(f"{CLI}.output") == {"os", "sys", "datetime", "typing", f"{CORE}.models"}
+
+
+def test_cli_output_does_not_start_processes():
+    forbidden = {
+        f"{module}.{function}"
+        for module, functions in FORBIDDEN_PROCESS_CALLS.items()
+        for function in functions
+    }
+    assert all(attribute_path(call.func) not in forbidden for call in calls(f"{CLI}.output"))
 
 
 def test_entry_points_and_package_markers_import_only_the_cli_entry():
@@ -456,6 +465,7 @@ def test_service_layer_exposes_the_public_functions():
     for name in (
         "get_connection_status", "run_ping_diagnostic", "run_dns_query", "run_dns_latency_test",
         "lookup_ip_addresses", "get_listening_ports", "get_routing_snapshot", "get_network_interfaces",
+        "get_system_info",
     ):
         assert callable(getattr(diagnostic_service, name))
 

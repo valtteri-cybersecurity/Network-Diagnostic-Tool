@@ -19,7 +19,7 @@ from network_diagnostic.core.models import (
     COLLECTION_ISSUE_MESSAGES, CollectionStatus, DiagnosticSnapshot,
     DnsAddressResult, DnsLatencyResult, DnsQueryResult, ExecutionStatus, LatencyAnalysis,
     ListeningPortReport, ListeningSocket, NetworkInterface, PacketLossStatus, PingResult,
-    RoutingSnapshot, ServiceInfo, SocketCounts,
+    RoutingSnapshot, ServiceInfo, SocketCounts, SystemInfo, SystemInfoIssue,
 )
 
 
@@ -1511,3 +1511,74 @@ def test_ping_count_above_the_json_safe_range_is_invalid_result_and_snapshot_sti
     assert snapshot.pings[0].status is S.COMPLETED
     data = snapshot_to_dict(snapshot)
     assert json.loads(json.dumps(data, allow_nan=False)) == data
+
+
+# --- Optional system identification -------------------------------------------------------
+
+
+def test_get_system_info_exposes_core_observation(monkeypatch, subprocess_run, capsys):
+    observation = SystemInfo(operating_system="Linux", hostname="fixture-host")
+    collect = Mock(return_value=observation)
+    monkeypatch.setattr(diagnostic_service.system_info, "collect_system_info", collect)
+
+    result = diagnostic_service.get_system_info()
+
+    assert result is observation
+    collect.assert_called_once_with()
+    subprocess_run.assert_not_called()
+    assert capsys.readouterr().out == ""
+
+
+def test_default_snapshot_does_not_collect_optional_system_information(harness, monkeypatch):
+    collect = Mock(side_effect=AssertionError("System information collection requires opt-in"))
+    monkeypatch.setattr(diagnostic_service, "get_system_info", collect)
+
+    snapshot = diagnostic_service.collect_diagnostic_snapshot()
+
+    assert snapshot.system_info is None
+    assert harness.calls == DEFAULT_CALLS
+    collect.assert_not_called()
+
+
+def test_system_only_snapshot_preserves_partial_values_and_issues(harness, monkeypatch, subprocess_run):
+    issue = SystemInfoIssue("os_release", "permission_denied")
+    observation = SystemInfo(operating_system="Linux", architecture="x86_64", issues=(issue,))
+    collect = Mock(return_value=observation)
+    monkeypatch.setattr(diagnostic_service, "get_system_info", collect)
+
+    snapshot = diagnostic_service.collect_diagnostic_snapshot(
+        ping_targets=(), address_hostnames=(), include_routing=False, include_interfaces=False,
+        include_listening_sockets=False, include_dns_query=False, include_dns_latency=False,
+        include_system_info=True,
+    )
+
+    assert snapshot.system_info == observation
+    assert snapshot.system_info.issues == (issue,)
+    assert harness.calls == []
+    collect.assert_called_once_with()
+    subprocess_run.assert_not_called()
+
+
+def test_invalid_opt_in_type_is_rejected_before_collection(harness, monkeypatch):
+    collect = Mock(side_effect=AssertionError("Invalid request must not collect system information"))
+    monkeypatch.setattr(diagnostic_service, "get_system_info", collect)
+
+    with pytest.raises(ValidationError):
+        diagnostic_service.collect_diagnostic_snapshot(include_system_info=1)
+
+    assert harness.calls == []
+    collect.assert_not_called()
+
+
+def test_system_info_opt_in_preserves_unsupported_status_without_reading_files(harness, monkeypatch, subprocess_run):
+    harness.linux = False
+    monkeypatch.setattr(diagnostic_service.system_info, "_is_linux", lambda: False)
+    reader = Mock(side_effect=AssertionError("Unsupported platform must not read files"))
+    monkeypatch.setattr(diagnostic_service.system_info, "_read_os_release", reader)
+
+    snapshot = diagnostic_service.collect_diagnostic_snapshot(include_system_info=True)
+
+    assert snapshot.system_info == SystemInfo(issues=(SystemInfoIssue("system", "unsupported_platform"),))
+    assert harness.calls == []
+    reader.assert_not_called()
+    subprocess_run.assert_not_called()

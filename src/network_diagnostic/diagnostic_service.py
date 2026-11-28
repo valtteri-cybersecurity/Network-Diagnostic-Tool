@@ -39,14 +39,14 @@ import time
 from typing import Sequence
 import uuid
 
-from network_diagnostic.core import analysis, dns, network, parsers, ping
+from network_diagnostic.core import analysis, dns, network, parsers, ping, system_info
 from network_diagnostic.core.exceptions import (
     CommandError, CommandNotFoundError, CommandTimeoutError, ParsingError, ValidationError,
 )
 from network_diagnostic.core.models import (
     COLLECTION_ISSUE_MESSAGES, COLLECTION_SOURCES, CollectionIssue, CollectionResult, CollectionStatus,
     DiagnosticSnapshot, DnsAddressResult, DnsLatencyResult, DnsQueryResult, ExecutionStatus,
-    ListeningPortReport, ListeningSocket, NetworkInterface, PingResult, RoutingSnapshot,
+    ListeningPortReport, ListeningSocket, NetworkInterface, PingResult, RoutingSnapshot, SystemInfo,
 )
 from network_diagnostic.core.validation import validate_host
 
@@ -189,6 +189,11 @@ def get_network_interfaces() -> list[NetworkInterface]:
     Raises CommandError when nmcli fails.
     """
     return parsers.parse_nmcli_output(network.nmcli_status())
+
+
+def get_system_info() -> SystemInfo:
+    """Return local Linux observations with structured source and field issues."""
+    return system_info.collect_system_info()
 
 
 DEFAULT_PING_TARGETS = ("localhost", "gateway", "internet", "google.com")
@@ -442,6 +447,7 @@ def collect_diagnostic_snapshot(
     include_listening_sockets: bool = True,
     include_dns_query: bool = True,
     include_dns_latency: bool = True,
+    include_system_info: bool = False,
 ) -> DiagnosticSnapshot:
     """Collect one DiagnosticSnapshot, running the operations one after another.
 
@@ -456,19 +462,23 @@ def collect_diagnostic_snapshot(
     and yle.fi. The include_* flags and empty ping_targets and
     address_hostnames tuples allow purely local collection.
 
+    Optional system_info is a local observation and is not included in schema 1
+    JSON exports.
+
     The snapshot holds detached copies without error text, raw output or
     analysis fields. Programming errors are never caught.
     """
     ping_targets, address_hostnames = _validate_snapshot_request(
         ping_targets, address_hostnames, dns_hostname,
         (include_routing, include_interfaces, include_listening_sockets,
-         include_dns_query, include_dns_latency),
+         include_dns_query, include_dns_latency, include_system_info),
     )
 
     snapshot_id = _new_snapshot_id()
     started_at = _utc_now()
     start = _monotonic()
     linux = _is_linux()
+    local_system_info = get_system_info() if include_system_info else None
 
     routing = _collect(
         "routing", "routing", None, include_routing, linux,
@@ -513,4 +523,5 @@ def collect_diagnostic_snapshot(
         finished_at=finished_at, duration_seconds=duration_seconds,
         routing=routing, interfaces=interfaces, listening_sockets=listening_sockets,
         pings=pings, dns_query=dns_query, dns_latency=dns_latency, dns_addresses=dns_addresses,
+        system_info=local_system_info,
     )

@@ -40,13 +40,12 @@ are not installed by pip:
 | `getent` | libc-bin | Hostname and address lookups |
 | `dig` | dnsutils (bind9-dnsutils) | DNS response time |
 | `hostname` | hostname | System snapshot |
-| `clear` | ncurses-bin | Clearing the terminal (CLI only) |
 
 On Ubuntu or Debian, install them from the distribution repositories with:
 
 ```bash
 sudo apt update
-sudo apt install python3 iputils-ping iproute2 network-manager dnsutils libc-bin hostname ncurses-bin
+sudo apt install python3 iputils-ping iproute2 network-manager dnsutils libc-bin hostname
 ```
 
 Run the application as a normal user. The application itself does not require sudo.
@@ -197,7 +196,30 @@ Importing the package or the service layer runs no commands and does not load th
 | `get_listening_ports()` | `ListeningPortReport(sockets, counts, services)` from one `ss` run | `CommandError`, `ParsingError` |
 | `get_routing_snapshot()` | `RoutingSnapshot(hostname, interface, ip_address, gateway, routes, errors)` | none for command or parsing failures |
 | `get_network_interfaces()` | `list[NetworkInterface]` | `CommandError`, `ParsingError` |
+| `get_system_info()` | `SystemInfo` with local Linux observations and structured issues | Expected source problems are returned in `issues` |
 | `collect_diagnostic_snapshot(...)` | `DiagnosticSnapshot`, see [Diagnostic snapshot](#diagnostic-snapshot) | `ValidationError` (before any command) |
+
+### Local Linux system information
+
+`get_system_info()` collects the operating system, kernel release and version, CPU
+architecture, hostname, Python version, and available distribution fields. It uses
+`os.uname()`, `platform.python_version()`, and a bounded UTF-8 read of
+`/etc/os-release`. The standard `/usr/lib/os-release` file is used when the primary
+file is missing or points to that standard location. Distribution fields come from
+the file without guessing missing values or relying on a list of known distributions.
+No external command, network connection, or elevated permission is required.
+
+A missing value is `None`. Invalid values and unavailable sources have structured
+issues, and other available fields are retained. Raw file contents are not returned
+as diagnostic errors. Treat the hostname as potentially identifying information.
+The distribution identifies the running environment, which may be a container.
+In a container the reported kernel can come from the host. The collector does not
+identify the host distribution, container runtime, or hypervisor.
+
+The same observation is available in memory through
+`collect_diagnostic_snapshot(include_system_info=True)`. This option defaults to
+`False`. It leaves the version 1 JSON layout unchanged. The new field, including
+its hostname and issues, is outside that export.
 
 Error contract:
 
@@ -250,6 +272,7 @@ data = snapshot_to_dict(snapshot)  # fresh dict of JSON-compatible values
 | `dns_hostname` | `DEFAULT_DNS_HOSTNAME` (`google.com`) | Name for the DNS query and DNS response-time measurement |
 | `address_hostnames` | `ADDRESS_LOOKUP_HOSTNAMES` | Up to four unique names for IPv4/IPv6 address lookups |
 | `include_routing`, `include_interfaces`, `include_listening_sockets`, `include_dns_query`, `include_dns_latency` | `True` | Collect the section (must be a real `bool`) |
+| `include_system_info` | `False` | Collect local Linux system information in memory (must be a real `bool`) |
 
 Targets are passed as a list or tuple; empty ones are allowed. The whole request is
 validated (aliases, duplicates, counts, hostnames with the existing hostname validator,
@@ -403,12 +426,9 @@ list), `stdout`, `stderr`, `return_code`, and `duration_seconds` measured with
 - **Allowlist.** `arguments[0]` must be a bare name in `COMMAND_POLICIES`: `ip`, `ss`,
   `nmcli`, `hostname`, `ping`, `getent`, `dig`. Paths, other programs, and privilege tools
   such as `sudo` are rejected with `ValidationError`. The tool never raises privileges.
-- **Argument grammar.** Every later argument must be a fixed token of the command's
-  policy (for example `-4`, `route`, `+stats`), a number from 1 to 999 after `-c` or `-W`
-  for ping, or the one free operand, which is checked by `validate_host` or
-  `validate_interface_name`. Values starting with `-`, `+`, or `@` are never accepted as
-  operands. Arguments may not contain control characters (including newline, tab, and
-  NUL), and there are at most 32 arguments of at most 512 characters.
+- **Argument grammar.** Each call must match one complete form listed below.
+  All tokens are required, in the order shown. Arguments may not contain control
+  characters, and there are at most 32 arguments of at most 512 characters.
 - **Timeout and exit codes.** The timeout must be greater than 0 and at most the
   command's own maximum (10 s for `ip`, `ss`, `nmcli`, `hostname`; 15 s for `ping`,
   `getent`, `dig`), and never above 60 s. `allowed_codes` must be a non-empty tuple of
@@ -431,6 +451,26 @@ list), `stdout`, `stderr`, `return_code`, and `duration_seconds` measured with
   is `/`, `close_fds=True`, no `preexec_fn`, and the command runs in its own session
   (`start_new_session=True`), so it has no controlling terminal and its whole process
   group can be stopped.
+
+### Allowed command forms
+
+Each line is a full allowed form. There are no optional flags. `HOST` and `IFACE`
+are checked by `validate_host` and `validate_interface_name`. `COUNT` and `WAIT`
+are decimal integers from 1 to 999 without leading zeros.
+
+```text
+ip -4 route
+ip -4 -o addr show dev IFACE
+ss -H -tuln
+nmcli -t -e yes -f DEVICE,STATE device status
+nmcli -t -e yes -f DEVICE,TYPE,STATE,CONNECTION device status
+hostname
+ping -n -c COUNT -W WAIT HOST
+getent hosts HOST
+getent ahostsv4 HOST
+getent ahostsv6 HOST
+dig -r +time=3 +tries=1 +stats -q HOST
+```
 
 ### Output limits
 
@@ -459,8 +499,9 @@ may get less than 1 second, and it is also sent if the wait is interrupted. Pipe
 always closed. A timeout can take up to about 1 second longer than requested. After a
 normal successful run (main process reaped, both pipes closed) no signal is sent, so the
 process ID cannot be reused by mistake. If the main process ends while a descendant still holds an output pipe open,
-the runner waits at most 0.5 seconds, stops the group, and returns the main process's
-result. A process in uninterruptible sleep that survives `SIGKILL` is reaped by a
+the runner waits at most 0.5 seconds, stops the group, and raises
+`CommandIncompleteOutputError` with bounded partial output. A process in
+uninterruptible sleep that survives `SIGKILL` is reaped by a
 background thread after 5 seconds.
 
 ### Errors
@@ -484,6 +525,7 @@ characters with a trailing `...`, or `exit code N` when stderr is empty. The ful
 | `CommandPermissionError` | `CommandExecutionError` | Not executable by the current user | `FAILED`, `command_failed` |
 | `CommandStartError` | `CommandExecutionError` | Other `OSError` or `SubprocessError` at start (for example too many open files) | `FAILED`, `command_failed` |
 | `CommandOutputLimitError` | `CommandExecutionError` | An output limit was exceeded; process group stopped | `FAILED`, `command_failed` |
+| `CommandIncompleteOutputError` | `CommandExecutionError` | An output pipe stayed open after the main process exited | `FAILED`, `command_failed` when the exception reaches the snapshot collector |
 
 `CommandError.arguments`, `stdout`, `stderr`, and `reason` can contain sensitive data
 (host names, addresses, command output). Do not write them to logs or serialize them;
@@ -551,8 +593,8 @@ Ping accepts return codes 0 and 1 for diagnostic interpretation. Code 2 and othe
 unexpected codes are technical failures even when stdout contains output. Getent
 accepts codes 0 and 2, so a name not found remains a normal lookup result.
 
-`output.clear_screen()` remains a separate CLI concern and is outside the
-diagnostic command runner.
+`output.clear_screen()` writes a fixed ANSI sequence only when stdout is an
+interactive terminal with a supported `TERM` family. It starts no external process.
 
 ## Diagnostic results
 
@@ -814,8 +856,8 @@ CI also runs the tests in reverse order to detect order dependencies (see
   real network behaviour or other distributions.
 - The Linux system tools listed in [Requirements](#requirements) are not installed by
   pip and must be installed separately.
-- The Dockerfile does not install the package. Running the tests in a container requires
-  installing the package (for metadata) and, to test the current source, `PYTHONPATH=/app/src`.
+- The Dockerfile installs the package in editable mode into `/opt/venv`.
+  Run tests from `/app` with `python -m pytest`.
 - The package is not published to PyPI, and building it requires setuptools, which pip
   downloads from PyPI when it is not already available.
 - A diagnostic snapshot is collected sequentially and is not atomic; it cannot be

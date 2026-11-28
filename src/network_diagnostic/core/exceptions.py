@@ -57,3 +57,7 @@ class CommandStartError(CommandExecutionError):
 
 class CommandOutputLimitError(CommandExecutionError):
     """The command produced more output than the runner allows; its process group was stopped."""
+
+
+class CommandIncompleteOutputError(CommandExecutionError):
+    """The main process finished, but a descendant kept an output pipe open."""

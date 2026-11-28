@@ -339,9 +339,8 @@ Vaiheen 14C.0 rajaukset (Command Runner Security Hardening):
 - Rajan ylitys (stdout-, stderr- tai yhteisraja) on tekninen virhe (`CommandOutputLimitError`),
   ei mittaustulos. Poikkeuksen `stdout`/`stderr` voivat sisältää arkaluonteista dataa
   (rajattuna), eikä niitä saa lokittaa tai sarjoittaa.
-- `cli/output.py`:n `os.system("clear")` on edelleen Command Runnerin ulkopuolella eikä
-  käytä sen allowlistiä, ympäristöä tai rajoja. Komento on vakio eikä sisällä syötettä;
-  muutosta ei tehty.
+- Vaihe 14C.1 poisti CLI:n shellin kautta tehdyn ruudun tyhjennyksen. Tyhjennys käyttää
+  kiinteää ANSI-sekvenssiä vain tuetussa interaktiivisessa päätteessä.
 - Uusille poikkeuksille ei ole omia snapshot-`IssueCode`-arvoja. `CommandPermissionError`,
   `CommandStartError` ja `CommandOutputLimitError` näkyvät koodina `command_failed` ja
   `CommandUntrustedError` koodina `command_unavailable`, joten syy (käyttöoikeus, käynnistysvirhe,
@@ -351,12 +350,30 @@ Vaiheen 14C.0 rajaukset (Command Runner Security Hardening):
 - Komentokohtainen argumenttikielioppi on suljettu: uusi komento, lippu tai alikomento vaatii
   `COMMAND_POLICIES`-muutoksen, testin ja Tech Leadin hyväksynnän. `dig` hyväksyy hostin vain
   `-q`-lipun arvona.
-- `dig -r` (ei `~/.digrc`) on pakollinen `dns_latency()`-kutsussa; runner ei pakota sitä, vaan
-  kutsujan testi (`test_dns.py`). Tuki on tarkistettu paikallisesti (`dig -h`), BIND 9.16–9.20
+- `dig -r` (ei `~/.digrc`) on pakollinen Runnerin kokonaisessa dig-komentomuodossa.
+  Tuki on tarkistettu paikallisesti (`dig -h`), BIND 9.16–9.20
   päätelty versionumerosta, ei ajettu.
 - Testaamatta: dig `.digrc`-lukeminen (T12) vaatii verkon eikä kuulu verkottomaan
   testiajoon; D-tilan prosessin reaper-säie testataan vain mock-tasolla. Popenin `FileNotFoundError`
   tulkitaan aina puuttuvaksi komennoksi (`CommandNotFoundError`), koska `cwd` on aina `/`.
+
+Vaiheen 14C.1 havainnot:
+
+- Jos komentoprosessi päättyy mutta putken EOF ei saavu lukuajan kuluessa, Runner
+  lopettaa ryhmän ja nostaa `CommandIncompleteOutputError`-poikkeuksen. Rajattu
+  osatulos säilyy teknisessä kontekstissa. Nykyiset prosessiryhmän ja PID:n
+  uudelleenkäytön rajoitukset koskevat yhä tätä siivouspolkua.
+- `get_system_info()` kuvaa käynnissä olevaa Linux-ympäristöä. Varalähde ja
+  tavanomainen os-release-linkki tuetaan. Poikkeavat linkkijärjestelyt ovat
+  `unsafe_file`-havaintoja. Kontin isäntäjakelua, konttia ja hypervisoria ei päätellä.
+- Snapshotin järjestelmätieto on opt-in ja vain Python-mallissa. v1 JSON ei
+  sisällä uutta kenttää. Hostname on mahdollisesti tunnistava tieto.
+- Snapshotin muiden osien virhesyy, IPv4/IPv6-osatulokset ja kokonaisaikabudjetti
+  vaativat jatkotyötä. Paikallinen suunnitelma on
+  `docs/plans/phase-14c.1-snapshot-follow-up.md`.
+- Aito järjestelmätietojen vertailu tehtiin Linux Mint 22.3:ssa. Ubuntu, Debian,
+  Fedora ja Rocky Linux tarkistettiin tässä vaiheessa vain testifixtureilla.
+  Docker-toimivuustestiä ei ajettu.
 
 Suunnitellut käsittelyvaiheet (roadmap `docs/plans/project-roadmap.md`, paikallinen):
 
@@ -367,7 +384,7 @@ Suunnitellut käsittelyvaiheet (roadmap `docs/plans/project-roadmap.md`, paikall
 | getent-tulosten tulkinnan epävarmuus | 16 |
 | Socket-osoitteiden luokittelu | 16 |
 | Palvelukutsujen keskeyttäminen | 24 |
-| Snapshot-IssueCodet Command Runnerin uusille virheluokille | 14C.1 / 14D |
+| Snapshot-IssueCodet Command Runnerin uusille virheluokille | 14C.2 / 14D |
 | Jakelukohtaiset luotetut hakemistot ja `/usr/local` | 14C.2 |
 | Snapshot-tekstin Unicode-ohjausmerkkien escapointi ennen renderöintiä | 22 |
 | Python 3.11-, 3.13- ja 3.14-yhteensopivuustestaus | CI (vaihe 13.2); Docker-testaus erikseen |

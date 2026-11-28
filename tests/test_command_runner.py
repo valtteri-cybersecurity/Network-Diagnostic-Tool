@@ -10,9 +10,10 @@ from network_diagnostic.core.exceptions import (
     DiagnosticError, CommandError, CommandNotFoundError,
     CommandTimeoutError, CommandExecutionError, ValidationError,
     CommandUntrustedError, CommandPermissionError, CommandStartError, CommandOutputLimitError,
+    CommandIncompleteOutputError,
 )
 from network_diagnostic.core.models import CommandResult
-from network_diagnostic.core.validation import MAX_ARGUMENT_LENGTH, MAX_ARGUMENTS
+from network_diagnostic.core.validation import MAX_ARGUMENT_LENGTH, MAX_ARGUMENTS, validate_command_arguments
 
 
 @pytest.fixture(autouse=True)
@@ -23,6 +24,15 @@ def monotonic_clock(monkeypatch):
 
 
 EXPECTED_ENVIRONMENT = {"PATH": "/usr/bin:/usr/sbin:/bin:/sbin", "LC_ALL": "C", "LANG": "C"}
+VALID_ARGUMENTS = {
+    "ip": ["ip", "-4", "route"],
+    "ss": ["ss", "-H", "-tuln"],
+    "nmcli": ["nmcli", "-t", "-e", "yes", "-f", "DEVICE,STATE", "device", "status"],
+    "hostname": ["hostname"],
+    "ping": ["ping", "-n", "-c", "3", "-W", "2", "example.com"],
+    "getent": ["getent", "hosts", "example.com"],
+    "dig": ["dig", "-r", "+time=3", "+tries=1", "+stats", "-q", "example.com"],
+}
 
 
 def test_command_environment_is_built_from_an_allowlist_not_copied(monkeypatch):
@@ -98,10 +108,10 @@ def test_run_command_uses_custom_timeout(subprocess_run):
     subprocess_run.side_effect = None
     subprocess_run.return_value = subprocess.CompletedProcess([], 0, "", "")
 
-    # Changed in Phase 14C.0: dig accepts its host only as the value of -q.
-    result = command_runner.run_command(["dig", "-q", "example.com"], timeout=2.5)
+    arguments = VALID_ARGUMENTS["dig"]
+    result = command_runner.run_command(arguments, timeout=2.5)
 
-    assert result == CommandResult(["dig", "-q", "example.com"], "", "", 0, 0.25)
+    assert result == CommandResult(arguments, "", "", 0, 0.25)
     assert subprocess_run.call_args.kwargs["timeout"] == 2.5
 
 
@@ -110,9 +120,10 @@ def test_run_command_accepts_configured_return_codes(code, subprocess_run):
     subprocess_run.side_effect = None
     subprocess_run.return_value = subprocess.CompletedProcess([], code, "", "notice")
 
-    result = command_runner.run_command(["getent"], allowed_codes=(0, 1, 2))
+    arguments = VALID_ARGUMENTS["getent"]
+    result = command_runner.run_command(arguments, allowed_codes=(0, 1, 2))
 
-    assert result == CommandResult(["getent"], "", "notice", code, 0.25)
+    assert result == CommandResult(arguments, "", "notice", code, 0.25)
 
 
 @pytest.mark.parametrize("code, stderr, reason", [
@@ -145,7 +156,7 @@ def test_run_command_rejects_zero_when_not_allowed(subprocess_run):
     subprocess_run.return_value = subprocess.CompletedProcess([], 0, "", "")
 
     with pytest.raises(CommandExecutionError, match="^getent failed: exit code 0$"):
-        command_runner.run_command(["getent"], allowed_codes=(2,))
+        command_runner.run_command(VALID_ARGUMENTS["getent"], allowed_codes=(2,))
 
 
 @pytest.mark.parametrize("original, error_type, message", [
@@ -159,11 +170,11 @@ def test_run_command_wraps_os_errors_with_context(original, error_type, message,
     subprocess_run.side_effect = original
 
     with pytest.raises(error_type) as caught:
-        command_runner.run_command(["nmcli"], timeout=3)
+        command_runner.run_command(VALID_ARGUMENTS["nmcli"], timeout=3)
 
     error = caught.value
     assert str(error) == message
-    assert error.arguments == ["nmcli"]
+    assert error.arguments == VALID_ARGUMENTS["nmcli"]
     assert error.reason == str(original)
     assert error.return_code is None
     assert error.stdout == ""
@@ -184,15 +195,16 @@ def test_run_command_wraps_os_errors_with_context(original, error_type, message,
 def test_run_command_preserves_timeout_output_as_text(
     stdout, stderr, expected_stdout, expected_stderr, subprocess_run,
 ):
-    original = subprocess.TimeoutExpired(["ping", "example.com"], 4, output=stdout, stderr=stderr)
+    arguments = VALID_ARGUMENTS["ping"]
+    original = subprocess.TimeoutExpired(arguments, 4, output=stdout, stderr=stderr)
     subprocess_run.side_effect = original
 
     with pytest.raises(CommandTimeoutError) as caught:
-        command_runner.run_command(["ping", "example.com"], timeout=4)
+        command_runner.run_command(arguments, timeout=4)
 
     error = caught.value
     assert str(error) == "ping timed out after 4 seconds."
-    assert error.arguments == ["ping", "example.com"]
+    assert error.arguments == arguments
     assert error.reason == str(original)
     assert error.return_code is None
     assert error.stdout == expected_stdout
@@ -204,6 +216,7 @@ def test_run_command_preserves_timeout_output_as_text(
 @pytest.mark.parametrize("error_type", [
     CommandNotFoundError, CommandTimeoutError, CommandExecutionError,
     CommandUntrustedError, CommandPermissionError, CommandStartError, CommandOutputLimitError,
+    CommandIncompleteOutputError,
 ])
 def test_command_exceptions_inherit_shared_base_and_copy_arguments(error_type):
     arguments = ["ping", "example.com"]
@@ -267,8 +280,7 @@ def test_run_command_allows_empty_later_arguments_and_spaces(monkeypatch, subpro
     # Changed in Phase 14C.0: printf is not on the allowlist, so a test policy is
     # added. General validation still accepts empty later arguments and spaces.
     policy = command_runner.CommandPolicy(
-        max_timeout=10, max_stdout_bytes=1024, fixed_arguments=frozenset({""}),
-        numeric_flags=frozenset(), operand_validator=lambda value: None,
+        max_timeout=10, max_stdout_bytes=1024, argument_forms=(("", "two words"),),
     )
     monkeypatch.setitem(command_runner.COMMAND_POLICIES, "printf", policy)
     subprocess_run.side_effect = None
@@ -492,15 +504,13 @@ def test_run_command_rejects_control_characters_in_any_argument(bad, subprocess_
 
 
 def test_run_command_enforces_argument_count_boundary(subprocess_run):
-    subprocess_run.side_effect = None
-    subprocess_run.return_value = completed()
-    limit = MAX_ARGUMENTS
+    arguments = ["hostname"] + [""] * (MAX_ARGUMENTS - 1)
+    validate_command_arguments(arguments)
 
-    command_runner.run_command(["ping"] + ["-n"] * (limit - 1), allowed_codes=(0, 1))
     with pytest.raises(ValidationError):
-        command_runner.run_command(["ping"] + ["-n"] * limit, allowed_codes=(0, 1))
+        command_runner.run_command(arguments + [""])
 
-    subprocess_run.assert_called_once()
+    subprocess_run.assert_not_called()
 
 
 def test_run_command_rejects_overlong_argument(subprocess_run):
@@ -518,10 +528,10 @@ def test_timeout_above_the_command_policy_is_rejected_and_the_limit_is_accepted(
     subprocess_run.return_value = completed()
 
     with pytest.raises(ValidationError):
-        command_runner.run_command([command], timeout=maximum + 0.5)
+        command_runner.run_command(VALID_ARGUMENTS[command], timeout=maximum + 0.5)
     subprocess_run.assert_not_called()
 
-    command_runner.run_command([command], timeout=maximum)
+    command_runner.run_command(VALID_ARGUMENTS[command], timeout=maximum)
 
     assert subprocess_run.call_args.kwargs["timeout"] == maximum
 
@@ -540,7 +550,7 @@ def test_run_command_passes_policy_limits_for_each_command(name, subprocess_run)
     subprocess_run.return_value = completed()
     policy = command_runner.COMMAND_POLICIES[name]
 
-    command_runner.run_command([name])
+    command_runner.run_command(VALID_ARGUMENTS[name])
 
     kwargs = subprocess_run.call_args.kwargs
     assert kwargs["max_stdout_bytes"] == policy.max_stdout_bytes
@@ -575,7 +585,7 @@ def test_untrusted_command_is_a_not_found_error_and_permission_is_not():
     assert issubclass(CommandUntrustedError, CommandNotFoundError)
     assert issubclass(CommandPermissionError, CommandExecutionError)
     assert not issubclass(CommandPermissionError, CommandNotFoundError)
-    for error_type in (CommandPermissionError, CommandStartError, CommandOutputLimitError):
+    for error_type in (CommandPermissionError, CommandStartError, CommandOutputLimitError, CommandIncompleteOutputError):
         assert issubclass(error_type, CommandExecutionError)
         assert not issubclass(error_type, CommandTimeoutError)
     assert not issubclass(CommandUntrustedError, CommandExecutionError)
@@ -656,7 +666,7 @@ def test_start_errors_without_oserror_type_and_missing_files_are_mapped(original
     subprocess_run.side_effect = original
 
     with pytest.raises(error_type) as caught:
-        command_runner.run_command(["nmcli"])
+        command_runner.run_command(VALID_ARGUMENTS["nmcli"])
 
     assert caught.value.__cause__ is original
     assert caught.value.return_code is None
@@ -783,6 +793,54 @@ def test_not_allowed_command_message_shows_only_a_bounded_prefix_of_the_name(sub
     subprocess_run.assert_not_called()
 
 
-def test_policy_with_an_operand_marker_requires_an_operand_validator():
-    with pytest.raises(ValueError, match="operand_validator"):
-        command_runner.CommandPolicy(max_timeout=10, max_stdout_bytes=1, fixed_arguments=frozenset(), operand_after="-q")
+@pytest.mark.parametrize(
+    "name, arguments",
+    [
+        ("ip", ["ip", "-4"]),
+        ("ip", ["ip", "route", "-4"]),
+        ("ip", ["ip", "-4", "-o", "addr", "show", "dev"]),
+        ("ip", ["ip", "-4", "-o", "addr", "show", "dev", "enp3s0", "enp4s0"]),
+        ("ss", ["ss", "-H"]),
+        ("ss", ["ss", "-tuln", "-H"]),
+        ("nmcli", ["nmcli", "-t", "-e", "yes", "-f", "DEVICE,STATE", "device"]),
+        ("nmcli", ["nmcli", "-t", "-e", "-f", "DEVICE,STATE", "device", "status"]),
+        ("hostname", ["hostname", "extra"]),
+        ("getent", ["getent", "hosts"]),
+        ("getent", ["getent", "example.com", "hosts"]),
+        ("ping", ["ping", "-n", "-c", "3", "-W", "2"]),
+        ("ping", ["ping", "-n", "-c", "-W", "2", "example.com"]),
+        ("ping", ["ping", "-n", "-W", "2", "-c", "3", "example.com"]),
+        ("dig", ["dig", "-r", "+time=3", "+tries=1", "+stats", "-q"]),
+        ("dig", ["dig", "+time=3", "+tries=1", "+stats", "-q", "example.com"]),
+        ("dig", ["dig", "-r", "+tries=1", "+time=3", "+stats", "-q", "example.com"]),
+    ],
+)
+def test_command_forms_reject_incomplete_and_reordered_calls(name, arguments, monkeypatch, subprocess_run):
+    assert arguments[0] == name
+    resolve = Mock(side_effect=AssertionError("Invalid arguments must not reach executable resolution"))
+    monkeypatch.setattr(command_runner, "_resolve_executable", resolve)
+
+    with pytest.raises(ValidationError):
+        command_runner.run_command(arguments)
+
+    resolve.assert_not_called()
+    subprocess_run.assert_not_called()
+
+
+def test_incomplete_output_error_preserves_context_even_with_an_allowed_exit_code(subprocess_run):
+    error = CommandIncompleteOutputError(
+        "ip output is incomplete", return_code=0, stdout="partial stdout", stderr="partial stderr",
+    )
+    subprocess_run.side_effect = error
+    arguments = VALID_ARGUMENTS["ip"]
+
+    with pytest.raises(CommandIncompleteOutputError) as caught:
+        command_runner.run_command(arguments, timeout=6)
+
+    assert caught.value is error
+    assert error.arguments == arguments
+    assert error.timeout == 6
+    assert error.return_code == 0
+    assert error.stdout == "partial stdout"
+    assert error.stderr == "partial stderr"
+    assert str(error) == "ip output is incomplete"

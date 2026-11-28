@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from network_diagnostic.core.exceptions import (
-    CommandError, CommandExecutionError, CommandNotFoundError, CommandOutputLimitError,
+    CommandError, CommandExecutionError, CommandIncompleteOutputError, CommandNotFoundError, CommandOutputLimitError,
     CommandPermissionError, CommandStartError, CommandTimeoutError, CommandUntrustedError,
     ValidationError,
 )
@@ -60,65 +60,67 @@ TRUNCATED_MARKER = "..."
 _NUMERIC_VALUE = re.compile(r"[1-9][0-9]{0,2}")
 
 
+def _validate_ping_number(value: str) -> None:
+    if _NUMERIC_VALUE.fullmatch(value) is None:
+        raise ValidationError("Ping count and reply wait must be integers from 1 to 999")
+
+
+_ArgumentRule = str | Callable[[str], None]
+
+
 @dataclass(frozen=True)
 class CommandPolicy:
     """What one allowed command may be asked to do.
 
     max_timeout: largest timeout in seconds that a caller may request.
     max_stdout_bytes: stdout limit; reaching more stops the command.
-    fixed_arguments: exact tokens (flags and keywords) that are allowed.
-    numeric_flags: flags that may be followed by a number from 1 to 999.
-    operand_validator: validates the one free operand; None means no free operand.
-    operand_after: when set, the token after this one is the operand and is always
-        validated; when None, the last token is the operand if it is not a fixed token.
+    argument_forms: complete allowed argument forms after the command name.
+        A string is an exact token, and a function validates a token at its position.
+        An empty form allows the command name with no arguments.
     """
 
     max_timeout: float
     max_stdout_bytes: int
-    fixed_arguments: frozenset
-    numeric_flags: frozenset = frozenset()
-    operand_validator: Optional[Callable[[str], None]] = None
-    operand_after: Optional[str] = None
-
-    def __post_init__(self):
-        if self.operand_after is not None and self.operand_validator is None:
-            raise ValueError("operand_after requires an operand_validator")
+    argument_forms: tuple[tuple[_ArgumentRule, ...], ...]
 
 
 COMMAND_POLICIES = {
     "ip": CommandPolicy(
         max_timeout=10, max_stdout_bytes=3 * 1024 * 1024,
-        fixed_arguments=frozenset({"-4", "-o", "route", "addr", "show", "dev"}),
-        operand_validator=validate_interface_name, operand_after="dev",
+        argument_forms=(
+            ("-4", "route"),
+            ("-4", "-o", "addr", "show", "dev", validate_interface_name),
+        ),
     ),
     "ss": CommandPolicy(
         max_timeout=10, max_stdout_bytes=3 * 1024 * 1024,
-        fixed_arguments=frozenset({"-H", "-tuln"}),
+        argument_forms=(("-H", "-tuln"),),
     ),
     "nmcli": CommandPolicy(
         max_timeout=10, max_stdout_bytes=1024 * 1024,
-        fixed_arguments=frozenset({
-            "-t", "-e", "yes", "-f", "DEVICE,TYPE,STATE,CONNECTION", "DEVICE,STATE",
-            "device", "status",
-        }),
+        argument_forms=(
+            ("-t", "-e", "yes", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"),
+            ("-t", "-e", "yes", "-f", "DEVICE,STATE", "device", "status"),
+        ),
     ),
     "hostname": CommandPolicy(
-        max_timeout=10, max_stdout_bytes=64 * 1024, fixed_arguments=frozenset(),
+        max_timeout=10, max_stdout_bytes=64 * 1024, argument_forms=((),),
     ),
     "ping": CommandPolicy(
         max_timeout=15, max_stdout_bytes=256 * 1024,
-        fixed_arguments=frozenset({"-n", "-c", "-W"}),
-        numeric_flags=frozenset({"-c", "-W"}), operand_validator=validate_host,
+        argument_forms=(("-n", "-c", _validate_ping_number, "-W", _validate_ping_number, validate_host),),
     ),
     "getent": CommandPolicy(
         max_timeout=15, max_stdout_bytes=256 * 1024,
-        fixed_arguments=frozenset({"hosts", "ahostsv4", "ahostsv6"}),
-        operand_validator=validate_host,
+        argument_forms=(
+            ("hosts", validate_host),
+            ("ahostsv4", validate_host),
+            ("ahostsv6", validate_host),
+        ),
     ),
     "dig": CommandPolicy(
         max_timeout=15, max_stdout_bytes=256 * 1024,
-        fixed_arguments=frozenset({"-r", "+time=3", "+tries=1", "+stats", "-q"}),
-        operand_validator=validate_host, operand_after="-q",
+        argument_forms=(("-r", "+time=3", "+tries=1", "+stats", "-q", validate_host),),
     ),
 }
 
@@ -412,9 +414,10 @@ def _run_bounded(
     so that its whole process group can be stopped. The timeout covers everything
     after the start. Output is read in chunks and never kept beyond the limits.
 
-    Raises subprocess.TimeoutExpired, CommandOutputLimitError, or the OSError
-    from starting the process. The process group is always stopped on failure,
-    including KeyboardInterrupt, and all pipes are closed.
+    Raises subprocess.TimeoutExpired, CommandIncompleteOutputError,
+    CommandOutputLimitError, or the OSError from starting the process.
+    The process group is stopped on failure, including KeyboardInterrupt,
+    and all pipes are closed.
     """
     selector = None
     buffers = {"stdout": bytearray(), "stderr": bytearray()}
@@ -456,8 +459,11 @@ def _run_bounded(
         group_handled = True
 
         if status == READ_ORPHANED:
-            return subprocess.CompletedProcess(
-                arguments, returncode, _decode(buffers["stdout"]), _decode(buffers["stderr"]),
+            reason = "output pipe remained open after the main process exited"
+            raise CommandIncompleteOutputError(
+                f"{arguments[0]} output incomplete: {reason}", arguments=arguments,
+                reason=reason, return_code=returncode, stdout=_decode(buffers["stdout"]),
+                stderr=_decode(buffers["stderr"]), timeout=timeout,
             )
 
         if status == READ_TIMEOUT:
@@ -500,25 +506,25 @@ def _validate_command_name(name: str) -> CommandPolicy:
 
 
 def _validate_command_grammar(arguments: list[str], policy: CommandPolicy) -> None:
-    """Accept only fixed tokens, numbers after numeric flags, and one validated operand."""
-    last = len(arguments) - 1
-    for index in range(1, len(arguments)):
-        token = arguments[index]
-        previous = arguments[index - 1]
+    """Match a complete form before validating its variable tokens."""
+    for form in policy.argument_forms:
+        if len(form) != len(arguments) - 1:
+            continue
 
-        if policy.operand_after is not None and previous == policy.operand_after:
-            policy.operand_validator(token)
-        elif previous in policy.numeric_flags and _NUMERIC_VALUE.fullmatch(token):
+        matches = True
+        for index, rule in enumerate(form, start=1):
+            if isinstance(rule, str) and arguments[index] != rule:
+                matches = False
+                break
+        if not matches:
             continue
-        elif token in policy.fixed_arguments:
-            continue
-        elif (
-            index == last and policy.operand_after is None
-            and policy.operand_validator is not None
-        ):
-            policy.operand_validator(token)
-        else:
-            raise ValidationError(f"Argument is not allowed for {arguments[0]}: {_shown(token)}")
+
+        for index, rule in enumerate(form, start=1):
+            if not isinstance(rule, str):
+                rule(arguments[index])
+        return
+
+    raise ValidationError(f"Unsupported argument form for {arguments[0]}")
 
 
 def _validate_allowed_codes(allowed_codes: tuple[int, ...]) -> None:

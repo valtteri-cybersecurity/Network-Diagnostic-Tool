@@ -1,0 +1,7 @@
+NAME="Linux Mint"
+PRETTY_NAME="Linux Mint 22.1"
+VERSION="22.1 (Xia)"
+ID=linuxmint
+VERSION_ID="22.1"
+VERSION_CODENAME=xia
+ID_LIKE="ubuntu debian"

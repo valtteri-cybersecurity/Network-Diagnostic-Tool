@@ -8,6 +8,7 @@ from network_diagnostic.core.models import (
     COLLECTION_ISSUE_MESSAGES, CollectionIssue, CollectionResult, CollectionStatus,
     DiagnosticSnapshot, DnsAddressResult, DnsLatencyResult, DnsQueryResult, ExecutionStatus,
     LatencyAnalysis, ListeningSocket, NetworkInterface, PacketLossStatus, PingResult, RoutingSnapshot,
+    SystemInfo, SystemInfoIssue,
 )
 from network_diagnostic.core import snapshot_serialization
 from network_diagnostic.core.snapshot_serialization import snapshot_to_dict
@@ -478,4 +479,30 @@ def test_duration_above_the_safe_range_is_rejected_by_validation_and_by_the_seri
         snapshot_to_dict(snapshot)
     monkeypatch.setattr(DiagnosticSnapshot, "validate", lambda self: None)
     with pytest.raises(ValueError):
+        snapshot_to_dict(snapshot)
+
+
+def test_schema_one_export_remains_unchanged_with_opt_in_system_information():
+    baseline = make_snapshot()
+    expanded = make_snapshot(
+        system_info=SystemInfo(
+            operating_system="Linux", hostname="system-observation-private-hostname",
+            issues=(SystemInfoIssue("os_release", "source_missing"),),
+        ),
+    )
+
+    data = snapshot_to_dict(expanded)
+
+    assert data == snapshot_to_dict(baseline)
+    assert list(data) == SNAPSHOT_KEYS
+    serialized = json.dumps(data, allow_nan=False)
+    assert "system-observation-private-hostname" not in serialized
+    assert "source_missing" not in serialized
+
+
+def test_export_revalidates_the_optional_system_observation_type():
+    snapshot = make_snapshot()
+    snapshot.system_info = object()
+
+    with pytest.raises(ValueError, match="SystemInfo"):
         snapshot_to_dict(snapshot)

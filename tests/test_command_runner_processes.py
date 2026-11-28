@@ -19,7 +19,8 @@ import pytest
 
 from network_diagnostic.core import command_runner
 from network_diagnostic.core.exceptions import (
-    CommandExecutionError, CommandOutputLimitError, CommandPermissionError, CommandNotFoundError,
+    CommandExecutionError, CommandIncompleteOutputError, CommandOutputLimitError,
+    CommandPermissionError, CommandNotFoundError,
 )
 
 pytestmark = pytest.mark.real_processes
@@ -171,8 +172,7 @@ def test_run_command_gives_the_child_only_the_allowlisted_environment(monkeypatc
 def run_command_with_python(monkeypatch, code, **options):
     """Run a Python snippet through run_command by registering a test-only command."""
     policy = command_runner.CommandPolicy(
-        max_timeout=15, max_stdout_bytes=64 * 1024, fixed_arguments=frozenset({"-I", "-c"}),
-        operand_validator=lambda value: None,
+        max_timeout=15, max_stdout_bytes=64 * 1024, argument_forms=(("-I", "-c", code),),
     )
     monkeypatch.setitem(command_runner.COMMAND_POLICIES, "python-test", policy)
     monkeypatch.setattr(command_runner, "_resolve_executable", lambda name: sys.executable)
@@ -323,21 +323,36 @@ def test_timeout_is_enforced_while_the_command_keeps_producing_output():
     assert caught.value.output.startswith(b"tick\n")
 
 
-def test_orphaned_pipe_holder_does_not_block_the_result_and_is_stopped():
-    grandchild = "import time; time.sleep(60)"
+@pytest.mark.parametrize("held_stream", ["stdout", "stderr"])
+@pytest.mark.parametrize("return_code", [0, 7])
+def test_open_pipe_after_exit_reports_incomplete_output_and_stops_descendant(
+    held_stream, return_code, recorded_processes,
+):
+    grandchild = "import time; time.sleep(8)"
+    closed_stream = "stderr" if held_stream == "stdout" else "stdout"
     code = (
         "import subprocess, sys\n"
-        f"child = subprocess.Popen([sys.executable, '-I', '-c', {grandchild!r}])\n"
+        f"child = subprocess.Popen([sys.executable, '-I', '-c', {grandchild!r}], "
+        f"{closed_stream}=subprocess.DEVNULL)\n"
         "print(child.pid, flush=True)\n"
-        "sys.exit(7)\n"
+        "print('partial observation', file=sys.stderr, flush=True)\n"
+        f"sys.exit({return_code})\n"
     )
 
     started = time.monotonic()
-    result = run_python(code, timeout=10)
+    with pytest.raises(CommandIncompleteOutputError) as caught:
+        run_python(code, timeout=10)
 
     assert time.monotonic() - started < 4
-    assert result.returncode == 7
-    assert wait_until_gone(int(result.stdout.split()[0]))
+    error = caught.value
+    assert error.return_code == return_code
+    assert error.timeout == 10
+    assert error.stderr == "partial observation\n"
+    assert "partial observation" not in str(error)
+    assert wait_until_gone(int(error.stdout.strip()))
+    process, = recorded_processes
+    assert process.stdout.closed
+    assert process.stderr.closed
 
 
 # --- cleanup on exceptions and descriptors ---------------------------------
@@ -451,7 +466,7 @@ def test_run_command_maps_real_timeout_and_output_limit(monkeypatch):
 
 def test_run_command_maps_real_start_errors(monkeypatch):
     policy = command_runner.CommandPolicy(
-        max_timeout=10, max_stdout_bytes=1024, fixed_arguments=frozenset(),
+        max_timeout=10, max_stdout_bytes=1024, argument_forms=((),),
     )
     monkeypatch.setitem(command_runner.COMMAND_POLICIES, "missing-test", policy)
     monkeypatch.setattr(command_runner, "_resolve_executable", lambda name: "/nonexistent/missing")

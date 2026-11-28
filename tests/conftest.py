@@ -1,9 +1,9 @@
+import os
 from unittest.mock import Mock
 
 import pytest
 
 from network_diagnostic.core import command_runner
-from network_diagnostic.cli import output
 
 
 def pytest_configure(config):
@@ -47,5 +47,5 @@ def subprocess_run(request, monkeypatch):
 @pytest.fixture(autouse=True)
 def system_command(monkeypatch):
     command = Mock(side_effect=AssertionError("Real shell commands are forbidden"))
-    monkeypatch.setattr(output.os, "system", command)
+    monkeypatch.setattr(os, "system", command)
     return command

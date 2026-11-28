@@ -1,0 +1,6 @@
+NAME="Debian GNU/Linux"
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+VERSION="13 (trixie)"
+ID=debian
+VERSION_ID="13"
+VERSION_CODENAME=trixie

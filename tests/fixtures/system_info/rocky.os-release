@@ -1,0 +1,6 @@
+NAME="Rocky Linux"
+PRETTY_NAME="Rocky Linux 9.5 (Blue Onyx)"
+VERSION="9.5 (Blue Onyx)"
+ID=rocky
+VERSION_ID="9.5"
+ID_LIKE="rhel centos fedora"
