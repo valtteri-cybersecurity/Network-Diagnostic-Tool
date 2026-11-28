@@ -8,6 +8,7 @@ current user, so tests pass trusted_uids=(os.getuid(),) and stop_at=tmp_path
 import os
 import stat
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +19,12 @@ from network_diagnostic.core.exceptions import (
 
 OWN_UID = os.getuid()
 RUNNING_AS_ROOT = OWN_UID == 0
+
+
+@pytest.fixture(autouse=True)
+def isolated_os(monkeypatch):
+    # Ownership and stat failures must affect only the resolver, not pytest.
+    monkeypatch.setattr(command_runner, "os", SimpleNamespace(**vars(command_runner.os)))
 
 
 def make_directory(path, mode=0o755):
@@ -133,7 +140,7 @@ def test_rejects_directory_chain_with_an_untrusted_owner_at_any_level(tmp_path, 
         return result
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(os, "stat", stat_with_foreign_owner)
+        patch.setattr(command_runner.os, "stat", stat_with_foreign_owner)
         with pytest.raises(CommandUntrustedError, match="not owned by a trusted user"):
             resolve(tmp_path, [binaries])
 
@@ -314,8 +321,8 @@ def pretend_owner(monkeypatch, uid):
             return os.stat_result(fields)
         return wrapper
 
-    monkeypatch.setattr(os, "stat", with_owner(os.stat))
-    monkeypatch.setattr(os, "lstat", with_owner(os.lstat))
+    monkeypatch.setattr(command_runner.os, "stat", with_owner(os.stat))
+    monkeypatch.setattr(command_runner.os, "lstat", with_owner(os.lstat))
 
 
 def test_overflow_uid_nobody_is_not_trusted_by_default(tmp_path, root, monkeypatch):
@@ -403,7 +410,7 @@ def failing_stat(monkeypatch, target, failure=None, mode_change=None):
             return os.stat_result(fields)
         return real(path, *arguments, **options)
 
-    monkeypatch.setattr(os, "stat", wrapper)
+    monkeypatch.setattr(command_runner.os, "stat", wrapper)
 
 
 def test_unreadable_directory_in_the_chain_is_a_permission_error(tmp_path, root, monkeypatch):
@@ -457,11 +464,11 @@ def test_candidate_that_cannot_be_looked_up_is_untrusted_or_a_permission_error(t
             return real(path, *arguments, **options)
         return wrapper
 
-    monkeypatch.setattr(os, "lstat", failing_lstat(OSError(40, "Too many levels of symbolic links")))
+    monkeypatch.setattr(command_runner.os, "lstat", failing_lstat(OSError(40, "Too many levels of symbolic links")))
     with pytest.raises(CommandUntrustedError, match="symbolic links"):
         resolve(tmp_path, [binaries])
 
-    monkeypatch.setattr(os, "lstat", failing_lstat(PermissionError(13, "Permission denied")))
+    monkeypatch.setattr(command_runner.os, "lstat", failing_lstat(PermissionError(13, "Permission denied")))
     with pytest.raises(CommandPermissionError):
         resolve(tmp_path, [binaries])
 
@@ -470,7 +477,10 @@ def test_symlink_that_cannot_be_read_is_untrusted(tmp_path, root, monkeypatch):
     binaries = make_directory(root / "bin")
     final = make_executable(make_directory(root / "usr"), "real")
     (binaries / "ip").symlink_to(final)
-    monkeypatch.setattr(os, "readlink", lambda path: (_ for _ in ()).throw(OSError(5, "Input/output error")))
+    def unreadable_link(path):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(command_runner.os, "readlink", unreadable_link)
 
     with pytest.raises(CommandUntrustedError, match="cannot follow"):
         resolve(tmp_path, [binaries])
@@ -496,7 +506,7 @@ def test_directory_chain_check_walks_up_to_the_file_system_root_without_stop_at(
         fields[stat.ST_MODE] &= ~(stat.S_IWGRP | stat.S_IWOTH)
         return os.stat_result(fields)
 
-    monkeypatch.setattr(os, "stat", trusted_tree)
+    monkeypatch.setattr(command_runner.os, "stat", trusted_tree)
 
     assert command_runner.resolve_trusted_executable("ip", (str(binaries),)) == str(expected)
 

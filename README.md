@@ -19,6 +19,40 @@ A Python command-line tool for basic network troubleshooting on Linux. It combin
 - Collect all observations into one structured `DiagnosticSnapshot` and export it as
   JSON-compatible data (Python API, see [Diagnostic snapshot](#diagnostic-snapshot)).
 
+## Version 1.0 collection scope
+
+The version 1.0 collection scope is frozen at twelve logical capabilities: Linux
+system information, connection status, ICMP diagnostics, DNS query, DNS latency,
+address lookup, listening ports, routing, NetworkManager interfaces, local IP
+configuration, DNS configuration, and interface statistics. New capabilities
+require the owner's explicit approval. Analysis engine, GUI and release acceptance
+are separate phases; a collection-layer acceptance does not declare a 1.0 release.
+
+The explicit version 1.0 Python request keeps all existing defaults and enables
+the four optional observations:
+
+```python
+from network_diagnostic.diagnostic_service import collect_diagnostic_snapshot
+
+snapshot = collect_diagnostic_snapshot(
+    include_system_info=True,
+    include_local_addresses=True,
+    include_dns_configuration=True,
+    include_interface_statistics=True,
+    time_budget=60,
+)
+```
+
+This full request sends the existing ICMP and DNS measurements. For a local
+request without external network probes, add `ping_targets=()`,
+`address_hostnames=()`, `include_dns_query=False`, and `include_dns_latency=False`.
+Local system services (NetworkManager and, when already running, systemd-resolved)
+are still consulted. A finite budget is a cooperative deadline; synchronous file
+reads, process start and safe cleanup can exceed it. Completed observations survive
+exhaustion. Use `snapshot_to_dict(snapshot, schema_version=2)` for the new sections;
+the export default remains v1. Connection status is represented by the interface
+states in a snapshot; the separate `get_connection_status()` API returns a boolean.
+
 ## Requirements
 
 - Linux with Python 3.11 or newer. Python 3.12 is the primary development version and the
@@ -132,6 +166,7 @@ tests/                      Tests and command-output fixtures
 | `core.parsers` | Pure, validating parsers for ping, DNS, and network command output |
 | `core.models` | Typed command, diagnostic, socket, interface, and analysis data models |
 | `core.network` | Network data collection |
+| `core.system_info` | Bounded local Linux system information and safe resolver file reads |
 | `core.ping` | UI-independent ping execution and analysis coordination |
 | `core.dns` | Hostname resolution, address lookups, and DNS measurements |
 | `core.analysis` | Socket filtering, service-name suggestions, and measurement classifications |
@@ -142,7 +177,7 @@ All imports are absolute package imports such as
 these modules; `main.py` and `output.py` are in `cli/`, the engine modules in `core/`.
 
 The diagnostic engine (`network_diagnostic.core`) consists of `ping`, `dns`, `network`, `analysis`, `parsers`,
-`models`, `exceptions`, `validation`, `command_runner`, and `snapshot_serialization`. It executes commands, parses their output,
+`models`, `exceptions`, `validation`, `command_runner`, `system_info`, and `snapshot_serialization`. It executes commands, parses their output,
 builds result models, and classifies measurements. It never prints, prompts,
 clears the screen, or imports `main` or `output`. Importing modules runs no commands.
 
@@ -222,7 +257,10 @@ identify the host distribution, container runtime, or hypervisor.
 The same observation is available in memory through
 `collect_diagnostic_snapshot(include_system_info=True)`. This option defaults to
 `False`. It leaves the version 1 JSON layout unchanged. The new field, including
-its hostname and issues, is outside that export.
+its hostname and issues, is outside both JSON exports (v1 and v2). This is an
+intentional data-minimization decision from phase 14C.2. An in-process analysis
+engine can use `snapshot.system_info`; an exported snapshot cannot reconstruct it.
+Adding these fields to an export requires a separate schema and privacy decision.
 
 Error contract:
 
@@ -402,10 +440,20 @@ to the DNS address lookups.
   `inet6` → 6), and the prefix length must be an `int` (not `bool`) from 0 to 32 or 0 to 128.
   Interface indexes must be positive integers, names must pass the interface-name
   validator, and scopes must be short lowercase tokens.
+- Local addresses and DNS configuration servers use `str(ipaddress.ip_address(...))`
+  normalization. The exact IPv4-mapped IPv6 spelling can differ between Python
+  patch versions (`::ffff:c000:201` and `::ffff:192.0.2.1` are equivalent). The
+  address remains IPv6, with its original prefix. Consumers should compare parsed
+  addresses rather than assume a spelling across Python versions. Address lookup
+  deduplicates normalized addresses; its existing AI_V4MAPPED filtering is unchanged.
 - An invalid interface or address entry is counted (`rejected_interface_count`,
   `rejected_address_count`) instead of guessed or silently dropped; the valid entries
   are kept. In the snapshot this gives `PARTIAL` with `parsing_failed` for the field
   `interfaces` or `addresses`. Malformed JSON is a `ParsingError` (`FAILED`).
+- Both iproute2 JSON collectors reject more than 32 nested objects/arrays before
+  decoding, including nesting in unknown fields. The top-level list counts as
+  level 1. Strings and escaped quotes do not count as containers; `json.loads`
+  still validates syntax. Observed address and statistics output uses four levels.
 - Other address families are counted in `unrecognized_address_count` (not an error).
   Unknown JSON keys are ignored. A missing `addr_info` list rejects the interface: it
   is never reported as "no addresses".
@@ -676,13 +724,13 @@ list), `stdout`, `stderr`, `return_code`, and `duration_seconds` measured with
 ### Execution model
 
 - **Allowlist.** `arguments[0]` must be a bare name in `COMMAND_POLICIES`: `ip`, `ss`,
-  `nmcli`, `hostname`, `ping`, `getent`, `dig`. Paths, other programs, and privilege tools
+  `nmcli`, `hostname`, `ping`, `getent`, `dig`, `resolvectl`. Paths, other programs, and privilege tools
   such as `sudo` are rejected with `ValidationError`. The tool never raises privileges.
 - **Argument grammar.** Each call must match one complete form listed below.
   All tokens are required, in the order shown. Arguments may not contain control
   characters, and there are at most 32 arguments of at most 512 characters.
 - **Timeout and exit codes.** The timeout must be greater than 0 and at most the
-  command's own maximum (10 s for `ip`, `ss`, `nmcli`, `hostname`; 15 s for `ping`,
+  command's own maximum (10 s for `ip`, `ss`, `nmcli`, `hostname`, `resolvectl`; 15 s for `ping`,
   `getent`, `dig`), and never above 60 s. `allowed_codes` must be a non-empty tuple of
   integers. Invalid values raise `ValidationError` before anything is started.
 - **Trusted directories.** The command is looked up only in `/usr/bin`, `/usr/sbin`,
@@ -713,6 +761,8 @@ are decimal integers from 1 to 999 without leading zeros.
 ```text
 ip -4 route
 ip -4 -o addr show dev IFACE
+ip -j address show
+ip -j -s link show
 ss -H -tuln
 nmcli -t -e yes -f DEVICE,STATE device status
 nmcli -t -e yes -f DEVICE,TYPE,STATE,CONNECTION device status
@@ -721,6 +771,7 @@ ping -n -c COUNT -W WAIT HOST
 getent hosts HOST
 getent ahostsv4 HOST
 getent ahostsv6 HOST
+resolvectl dns
 dig -r +time=3 +tries=1 +stats -q HOST
 ```
 
@@ -735,7 +786,7 @@ read so far (never more than the limits).
 | --- | --- | --- |
 | stdout `ip`, `ss` | 3 MiB | about 30,000 route or socket lines |
 | stdout `nmcli` | 1 MiB | terse output, one line per device |
-| stdout `ping`, `getent`, `dig` | 256 KiB | outputs are far below 64 KiB |
+| stdout `ping`, `getent`, `dig`, `resolvectl` | 256 KiB | bounded query and resolver output |
 | stdout `hostname` | 64 KiB | output is under 256 bytes |
 | stderr, every command | 64 KiB | diagnostic text |
 | stdout and stderr together | 4 MiB | hard memory ceiling |
@@ -963,7 +1014,7 @@ A failed parse carries no partial measurement values; ping keeps the raw output.
 | --- | --- |
 | `parse_ping_statistics(output, target)` | Packet counts are ASCII integers, at least one packet was sent, and received ≤ sent. Loss is 0-100% and within one percentage point of the counts (this covers iputils `%g`, macOS `%.1f`, and BusyBox integer rounding). RTT values are non-negative decimals (no NaN, infinity, or exponent) with min ≤ avg ≤ max. Duplicate replies (`+N duplicates`) are not counted as received. An `+N errors` count must be an integer and is returned as `icmp_errors`. Complete loss without an RTT line is a completed measurement with `None` RTT values; an RTT line without received packets, received packets without an RTT line, or repeated statistics lines are errors. Four RTT values are required. |
 | `parse_getent_hosts(output)` | Every address must be a valid IPv4 or IPv6 address; returns the first one or `None`. |
-| `parse_getent_addresses(output, version)` | Returns unique addresses of one version; invalid and other-version lines are skipped. IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`, returned by `getent ahostsv6` for IPv4-only names) are not IPv6 addresses and are skipped. |
+| `parse_getent_addresses(output, version)` | Returns unique addresses of one version; invalid and other-version lines are skipped. IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) represent IPv4-only AI_V4MAPPED lookup results and are skipped in this IPv6 lookup. They remain IPv6 observations in Local IP Configuration. |
 | `parse_dig_output(output, hostname)` | Requires a response code (`[A-Z][A-Z0-9]*`); the answer count is an integer and the query time a non-negative decimal in `msec`. A present but invalid value or conflicting repeated values are errors; an absent value is `None`. The response code and the query time stay separate. |
 | `parse_ss_output(lines)` | Ports are `*` or 0-65535; addresses are `*`, IPv4, or IPv6, optionally with a `%interface` scope inside or after the brackets. Empty lines and a `Netid` header are skipped; any other line that does not match raises `ParsingError`, so a partial socket list is never shown as complete. |
 | `parse_nmcli_output(lines)`, `parse_nmcli_states(output)` | Empty lines are skipped. A line with a wrong field count or an empty device or state raises `ParsingError("Unrecognized line in nmcli output")`. Empty type and connection fields are allowed. |
@@ -976,7 +1027,8 @@ Analysis rejects implausible input: service suggestions only use ports 1-65535
 (int or decimal string), and latency and RTT-range classifiers raise `ValueError`
 for negative, non-finite, or reversed values.
 
-DNS server information is not part of the current functionality and is not parsed.
+DNS server configuration is collected separately by `parse_resolv_conf()` and
+`parse_resolvectl_dns()`; it is not inferred from the dig response-time measurement.
 
 ## Measurement limits
 
@@ -1118,7 +1170,8 @@ CI also runs the tests in reverse order to detect order dependencies (see
 - The package is not published to PyPI, and building it requires setuptools, which pip
   downloads from PyPI when it is not already available.
 - A diagnostic snapshot is collected sequentially and is not atomic; it cannot be
-  cancelled as a whole and has no overall time limit. With the current per-command
-  timeouts the default request can take about 200 seconds in the worst case; this is an
-  estimate, not a guaranteed upper bound.
+  cancelled as a whole. An optional `time_budget` supplies a shared deadline. Without
+  one the default request can take about 200 seconds in command timeouts plus cleanup;
+  this is an estimate, not a guaranteed upper bound. Synchronous reads, process start
+  and safe cleanup can exceed a requested budget.
 - Open diagnostic limitations are listed in [known issues](tests/KNOWN_ISSUES.md).

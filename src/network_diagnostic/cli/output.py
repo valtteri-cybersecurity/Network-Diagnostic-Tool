@@ -240,7 +240,7 @@ def dns_query_output(result: DnsQueryResult):
     print(f"Hostname  : {result.hostname or 'Unknown'}")
     print(f"Execution : {result.execution_status.value}")
     print(f"Status    : {status}")
-    print(f"IP address: {result.ip_address or 'No address found'}")
+    print(f"IP address: {printable(result.ip_address or 'No address found')}")
     if result.error is not None:
         print(f"Error     : {printable(result.error)}")
     display_error_cause(result.error_code)

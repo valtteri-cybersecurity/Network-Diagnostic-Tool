@@ -2,6 +2,7 @@ import dataclasses
 import os
 import subprocess
 from unittest.mock import Mock
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +20,7 @@ from network_diagnostic.core.validation import MAX_ARGUMENT_LENGTH, MAX_ARGUMENT
 @pytest.fixture(autouse=True)
 def monotonic_clock(monkeypatch):
     clock = Mock(side_effect=[100.0, 100.25])
-    monkeypatch.setattr(command_runner.time, "monotonic", clock)
+    monkeypatch.setattr(command_runner, "time", SimpleNamespace(monotonic=clock))
     return clock
 
 

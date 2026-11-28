@@ -4,6 +4,7 @@ Everything is offline: the Command Runner seams and network.run_command are
 replaced, so no process starts and no real network state is read.
 """
 
+import ipaddress
 import json
 import subprocess
 from dataclasses import replace
@@ -282,7 +283,12 @@ def test_addresses_are_normalized():
 def test_ipv4_mapped_ipv6_address_is_normalized_by_the_standard_library():
     result = one_address(v6("::ffff:192.0.2.1", 96))
 
-    assert result.addresses[0].address == "::ffff:c000:201"
+    expected = ipaddress.IPv6Address("::ffff:192.0.2.1")
+    actual = result.addresses[0]
+    assert ipaddress.IPv6Address(actual.address) == expected
+    assert actual.address == str(expected)
+    assert actual.family == 6
+    assert actual.prefix_length == 96
 
 
 def test_ipv6_with_a_scope_id_is_rejected_because_iproute2_never_prints_one():

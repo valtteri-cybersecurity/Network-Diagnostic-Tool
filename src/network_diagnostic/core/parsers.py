@@ -28,6 +28,9 @@ MAX_ROUTE_METRIC = 4294967295
 # Bound numeric conversion work, including tokens padded with leading zeros.
 MAX_COUNT_DIGITS = 128
 MAX_DECIMAL_TOKEN_LENGTH = 1024
+# Observed address and statistics output uses four container levels. Leave
+# room for iproute2 extensions, but reject excessive nesting before decoding.
+MAX_IP_JSON_DEPTH = 32
 _ROUTE_KEYWORDS = ("via", "dev", "src", "metric")
 # Ping prints loss rounded (%g in iputils, %.1f on macOS) or truncated to an
 # integer (BusyBox). Any difference below one percentage point is rounding.
@@ -618,12 +621,36 @@ def _ip_json_identity(entry) -> Optional[tuple[int, str]]:
     return index, name
 
 
+def _check_ip_json_depth(output: str, description: str) -> None:
+    """Bound container nesting outside strings; json.loads validates syntax."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for character in output:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+        elif character == '"':
+            in_string = True
+        elif character in ("[", "{"):
+            depth += 1
+            if depth > MAX_IP_JSON_DEPTH:
+                raise ParsingError(f"Invalid JSON in {description}: nesting limit exceeded")
+        elif character in ("]", "}"):
+            depth -= 1
+
+
 def _load_ip_json_list(output: str, description: str) -> list:
     """Decode `ip -j` output whose top level must be a list."""
+    _check_ip_json_depth(output, description)
     try:
         data = json.loads(output)
     except (ValueError, RecursionError):
-        # RecursionError: deeply nested JSON (the output is limited to 3 MiB).
+        # Defensive fallback: decoder limits can vary between Python versions.
         raise ParsingError(f"Invalid JSON in {description}") from None
     if type(data) is not list:
         raise ParsingError(f"Unexpected JSON structure in {description}")
@@ -807,7 +834,10 @@ def parse_resolvectl_dns(output: str) -> tuple[list[str], list[LinkDnsServers], 
         match = _RESOLVECTL_LINK.match(line)
         if match is None:
             raise ParsingError("Unrecognized line in resolvectl output")
-        index = int(match.group(1))
+        index_text = match.group(1)
+        if len(index_text) > 10:
+            raise ParsingError("Invalid interface index in resolvectl output")
+        index = int(index_text)
         name = match.group(2)
         if index < 1 or index > 2**31 - 1 or index in seen_indexes:
             raise ParsingError("Invalid interface index in resolvectl output")

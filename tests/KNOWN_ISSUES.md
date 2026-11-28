@@ -10,6 +10,33 @@ P3 = virheellisen tai poikkeavan syötteen validointipuute. Ei havaittuja P0/P1-
 Avoimia numeroituja ongelmia ei tällä hetkellä ole. Jäljellä olevat rajaukset on kuvattu
 tiedoston lopussa.
 
+## Vaihe 14C.7: CI-korjaukset ja hyväksyntä
+
+- IPv4-mapped IPv6 -osoitteen kovakoodattu tekstiodotus on korjattu vertaamaan
+  sekä osoitteen arvoa että käytössä olevan standardikirjaston `str()`-normalisointia.
+  Perhe 6 ja prefiksi säilyvät. Python 3.11.13 / 3.12.11 ja uudemmat voivat
+  käyttää pistemuotoista loppuosaa; vanhan korjausversion heksamuoto ei ole vientitakuu.
+- Molempien iproute2-JSON-parserien yhteinen enimmäissyvyys on 32 (ylätason lista = 1).
+  Iteratiivinen ennakkotarkistus huomioi merkkijonot ja escapet. Syntaksi validoidaan
+  edelleen `json.loads()`-kutsulla. Myös tuntemattomien kenttien syvyys rajataan.
+  Todellisessa Mint 22.3 -vertailussa molempien tulosteiden syvyys oli 4.
+- Liian pitkä resolvectl-liitäntäindeksi antaa hallitun `parsing_failed`-syyn;
+  resolv.conf-osatulokset säilyvät. DNS-kyselyn osoitekentän kontrollimerkit näytetään
+  CLI:ssä escape-muodossa, myös standardikirjaston hyväksymän IPv6 scope -tekstin osalta.
+- Kaksi jaettua `time.monotonic`-mockausta rajattiin Command Runnerin omaan
+  moduuliviittaukseen. Myös resoluutiotestien stat/lstat-mockit rajattiin Runnerin
+  omaan os-viittaukseen. Pytestin ja muiden moduulien kello tai tiedostometadata
+  eivät enää vaihdu niiden mukana.
+- Kaikki 12 kokonaisuutta on toteutettu; yhteiskäyttö ja paikallinen pyyntö
+  testataan tiedostossa `test_collection_acceptance.py`. Oletusvalinnat säilyvät.
+- Järjestelmätieto on tarkoituksella vain Python-mallissa, myös v2-viennin ulkopuolella
+  (14C.2:n dokumentoitu päätös). Analyysimoottorin on käytettävä muistimallia;
+  vientiin lisääminen vaatii erillisen skeema- ja tietosuojapäätöksen.
+- Paikallinen tekninen hyväksyntä ei hyväksy etä-CI:tä. Korjauscommitin vihreä
+  Python 3.11–3.14 -ajo sekä Ubuntu 24.04:n ja Debian 13:n todellinen hyväksyntä
+  ovat vielä pakollisia. Tarkat tulokset: paikallinen
+  `docs/reports/phase-14c.7-collection-layer-acceptance.md`.
+
 ## Korjattu (vaihe 13): Virheellinen tavu komentotulosteessa kaatoi ohjelman (P2)
 
 `run_command()` dekoodasi tulosteen tiukasti localen merkistöllä. Yksi virheellinen

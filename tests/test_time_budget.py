@@ -23,6 +23,7 @@ from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from unittest.mock import Mock
+from types import SimpleNamespace
 
 import pytest
 
@@ -612,7 +613,7 @@ def test_a_disallowed_exit_code_is_still_a_command_execution_error_under_a_deadl
 
 
 def test_remaining_seconds_is_the_deadline_minus_the_monotonic_clock(monkeypatch):
-    monkeypatch.setattr(command_runner.time, "monotonic", Mock(return_value=250.0))
+    monkeypatch.setattr(command_runner, "time", SimpleNamespace(monotonic=Mock(return_value=250.0)))
 
     assert command_runner._remaining_seconds(260.5) == 10.5
     assert command_runner._remaining_seconds(250.0) == 0.0
