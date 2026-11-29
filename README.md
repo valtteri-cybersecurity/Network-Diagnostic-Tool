@@ -155,6 +155,7 @@ src/network_diagnostic/
     diagnostics/            One package per diagnostic area: icmp, dns, interfaces,
                             routing, sockets, system
     snapshot/               Snapshot collection, models and JSON export
+    diagnostic_analysis/    Evidence-based analysis of a collected snapshot
     cli/                    Command-line interface
 tests/
     unit/                   Unit tests, organized like the package
@@ -185,6 +186,11 @@ tests/
 | `snapshot.status` | Collection statuses, issue codes and section field names |
 | `snapshot.section_validation` | Validation of the value stored in each snapshot section |
 | `snapshot.serialization` | Allowlist-based conversion of a `DiagnosticSnapshot` to JSON-compatible data |
+| `diagnostic_analysis.models` | `AnalysisReport`, `RuleEvaluation`, `DiagnosticFinding`, `Evidence` and the other analysis models |
+| `diagnostic_analysis.context` / `.evidence` | Read-only access to a validated snapshot and the evidence taken from it |
+| `diagnostic_analysis.engine` | Runs analysis rules in order and validates their results |
+| `diagnostic_analysis.rules` | The production rules, `RULESET_VERSION` and the ruleset limitations |
+| `diagnostic_analysis.report_builder` | `analyze_snapshot()`: runs the ruleset and assembles the `AnalysisReport` |
 
 The diagnostic areas are `icmp` (ping), `dns` (queries, latency, address lookups and the
 resolver configuration), `interfaces` (NetworkManager status, local addresses and interface
@@ -209,8 +215,12 @@ Dependencies flow from the CLI to the service layer to the engine packages:
 
 - `cli.main` calls `diagnostic_service` and `cli.output`; `cli.output` uses only result
   models, `snapshot.status` and standard-library formatting.
-- `diagnostic_service` calls the area collectors, `diagnostics.dns.analysis` and
-  `snapshot.collector`, but never the CLI, the command runner, parsers or `subprocess`.
+- `diagnostic_service` calls the area collectors, `diagnostics.dns.analysis`,
+  `snapshot.collector` and `diagnostic_analysis.report_builder`, but never the CLI, the
+  command runner, parsers or `subprocess`.
+- `diagnostic_analysis` reads only snapshot and diagnostic models and `common`; it never
+  uses a collector, parser, the infrastructure, the service layer or the CLI, and nothing
+  below it imports it. Only `report_builder` selects the production rules.
 - `snapshot.collector` coordinates the collectors; the other snapshot modules use only
   models, `snapshot.status` and `common`.
 - A collector uses its own parser, models and analysis, the command runner or the file
@@ -259,6 +269,7 @@ Importing the package or the service layer runs no commands and does not load th
 | `get_interface_statistics(*, deadline=None)` | `InterfaceStatisticsReport` with MTU, operational state, UP/LOWER_UP and cumulative RX/TX counters; see [Interface statistics](#interface-statistics) | `CommandError`, `ParsingError` |
 | `get_system_info()` | `SystemInfo` with local Linux observations and structured issues | Expected source problems are returned in `issues` |
 | `collect_diagnostic_snapshot(...)` | `DiagnosticSnapshot`, see [Diagnostic snapshot](#diagnostic-snapshot) | `ValidationError` (before any command) |
+| `analyze_snapshot(snapshot)` | `AnalysisReport` for an already collected snapshot, see [Diagnostic analysis](#diagnostic-analysis) | `ValueError` for an invalid snapshot or rule result |
 
 ### Local Linux system information
 
@@ -735,6 +746,44 @@ Privacy and output safety:
   C0/C1 control characters is rejected, but other untrusted text is kept as observed,
   including `<script>`, Unicode bidirectional controls, zero-width characters, and the
   line separators U+2028/U+2029; every consumer must escape for its own output context.
+
+## Diagnostic analysis
+
+`analyze_snapshot(snapshot)` (in `diagnostic_service` and
+`diagnostic_analysis.report_builder`) analyses a `DiagnosticSnapshot` that was already
+collected. It validates the snapshot, runs the fixed production ruleset through the rule
+engine and returns an immutable `AnalysisReport`. It runs no command, reads no file, uses
+no network and does not modify the snapshot. The snapshot is analysed in place: the caller
+must not modify it (for example from another thread) until the call returns. Structural
+validation does not authenticate a snapshot; analyse only snapshots from a trusted source.
+The CLI does not use it yet.
+
+```python
+from network_diagnostic.diagnostic_service import analyze_snapshot, collect_diagnostic_snapshot
+
+report = analyze_snapshot(collect_diagnostic_snapshot(ping_targets=("gateway",)))
+for finding in report.findings:
+    print(finding.severity.value, finding.title)
+```
+
+| Field | Content |
+| --- | --- |
+| `snapshot_id` | The `snapshot_id` of the analysed snapshot |
+| `ruleset_version` | Version of the analysis rules (`0.1.0`), separate from the package and snapshot schema versions |
+| `evaluations` | Every `RuleEvaluation` in rule order: `matched`, `not_matched`, `insufficient_data` and `not_applicable`, with a `reason` for the last two |
+| `findings` | `DiagnosticFinding` items of the matched evaluations, with severity and the snapshot evidence |
+| `conclusions` | Always empty: root cause correlation is not implemented |
+| `limitations` | General analysis scope, the ruleset scope, then counts of what this snapshot is missing |
+
+Ruleset 0.1.0 contains `SYS_001` (technical collection failures, one evaluation per
+snapshot operation and one for the system information) and `NET_004` (no ICMP Echo
+Reply from the gateway in a completed measurement). Missing data is reported as
+`insufficient_data` or `not_applicable`, never as a negative result. No findings and empty
+conclusions do not mean that the network is healthy or secure, and a finding is an
+observation, not a confirmed cause. The same snapshot always gives an equal report, and
+later changes to the snapshot do not change a report already built. Report texts written
+by the rules are printable ASCII; evidence values are kept as observed, so a GUI must
+escape them for its own output context.
 
 ## Command execution
 

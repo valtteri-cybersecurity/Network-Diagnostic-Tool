@@ -4,6 +4,7 @@ import network_diagnostic
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -44,6 +45,8 @@ DIAGNOSTICS = "network_diagnostic.diagnostics"
 
 SNAPSHOT = "network_diagnostic.snapshot"
 ANALYSIS = "network_diagnostic.diagnostic_analysis"
+ANALYSIS_RULES = f"{ANALYSIS}.rules"
+REPORT_BUILDER = f"{ANALYSIS}.report_builder"
 
 
 RUNNER = f"{INFRASTRUCTURE}.command_runner"
@@ -207,7 +210,9 @@ def test_package_contains_expected_modules():
         DIAGNOSTICS,
         SNAPSHOT, f"{SNAPSHOT}.collector", f"{SNAPSHOT}.interpretation", f"{SNAPSHOT}.models",
         f"{SNAPSHOT}.section_validation", SERIALIZATION, f"{SNAPSHOT}.status",
-        ANALYSIS, f"{ANALYSIS}.models",
+        ANALYSIS, f"{ANALYSIS}.context", f"{ANALYSIS}.engine", f"{ANALYSIS}.evidence", f"{ANALYSIS}.models",
+        REPORT_BUILDER, ANALYSIS_RULES, f"{ANALYSIS_RULES}.dns", f"{ANALYSIS_RULES}.icmp",
+        f"{ANALYSIS_RULES}.sockets", f"{ANALYSIS_RULES}.statistics", f"{ANALYSIS_RULES}.system",
     }
     for domain, kinds in DOMAIN_FILES.items():
         expected.add(f"{DIAGNOSTICS}.{domain}")
@@ -389,6 +394,7 @@ def test_service_layer_depends_only_on_diagnostics_snapshot_and_common():
             allowed = (
                 module.startswith(COMMON + ".") or module == f"{SNAPSHOT}.collector"
                 or module.endswith(".collector") or module.endswith(".models") or module.endswith(".analysis")
+                or module == REPORT_BUILDER
             )
             assert allowed, f"service imports {module}"
             assert not module.startswith(INFRASTRUCTURE), f"service imports {module}"
@@ -553,6 +559,15 @@ def test_engine_depends_only_on_engine_and_standard_library(name):
     assert "PySide6" not in imported
 
 
+def is_analysis_input_module(module):
+    """Modules that the analysis context and evidence builders may import."""
+    if module.startswith(COMMON + ".") or module.startswith(ANALYSIS + "."):
+        return True
+    if module in (f"{SNAPSHOT}.models", f"{SNAPSHOT}.status"):
+        return True
+    return module.startswith(DIAGNOSTICS + ".") and kind_of(module) == "models"
+
+
 def kind_of(module):
     """Return the file kind of a diagnostics module (collector, parser, models, analysis)."""
     return module.rsplit(".", 1)[-1]
@@ -571,9 +586,23 @@ def test_package_dependency_directions(name):
         for module in imported:
             assert not module.startswith(ANALYSIS), f"{name} imports {module}"
     # Phase 15.1: the analysis models depend only on the shared common modules.
-    if name.startswith(ANALYSIS + "."):
+    if name == f"{ANALYSIS}.models":
         for module in imported:
             assert module.startswith(COMMON + "."), f"{name} imports {module}"
+    # Phase 15.2: context and evidence read snapshot and diagnostic data models;
+    # they never collect (no collectors, parsers, infrastructure or service).
+    if name.startswith(ANALYSIS + ".") and name != f"{ANALYSIS}.models":
+        for module in imported:
+            assert is_analysis_input_module(module), f"{name} imports {module}"
+    # Phase 15.4: the rules sit above the analysis core; the core never imports them.
+    # Phase 15.5: only the report builder selects the production ruleset.
+    # Phase 16.4-16.7: the rule modules are independent of each other.
+    if name.startswith(ANALYSIS_RULES + "."):
+        for module in imported:
+            assert not module.startswith(ANALYSIS_RULES), f"{name} imports {module}"
+    if not name.startswith(ANALYSIS_RULES) and name != REPORT_BUILDER:
+        for module in imported:
+            assert not module.startswith(ANALYSIS_RULES), f"{name} imports {module}"
     if name.startswith(DIAGNOSTICS + "."):
         for module in imported:
             assert not module.startswith(SNAPSHOT), f"{name} imports {module}"
@@ -713,7 +742,7 @@ def test_service_layer_exposes_the_public_functions():
         "get_connection_status", "run_ping_diagnostic", "run_dns_query", "run_dns_latency_test",
         "lookup_ip_addresses", "get_listening_ports", "get_routing_snapshot", "get_network_interfaces",
         "get_system_info", "get_local_ip_configuration", "get_dns_configuration", "get_interface_statistics",
-        "collect_diagnostic_snapshot",
+        "collect_diagnostic_snapshot", "analyze_snapshot",
     ):
         assert callable(getattr(diagnostic_service, name))
         assert name in diagnostic_service.__all__
@@ -730,6 +759,92 @@ MODEL_IMPORTS = {
     f"{SNAPSHOT}.status": {"enum"},
     f"{ANALYSIS}.models": {"dataclasses", "enum", "math", "typing", "uuid", f"{COMMON}.validation"},
 }
+
+
+# ipaddress (phase 16.7) parses addresses without any I/O; the project rules require it over own parsers.
+ANALYSIS_STANDARD_MODULES = {"copy", "dataclasses", "enum", "ipaddress", "math", "typing", "uuid"}
+
+
+@pytest.mark.parametrize("name", [
+    f"{ANALYSIS}.context", f"{ANALYSIS}.engine", f"{ANALYSIS}.evidence", f"{ANALYSIS}.models",
+    REPORT_BUILDER, ANALYSIS_RULES, f"{ANALYSIS_RULES}.dns", f"{ANALYSIS_RULES}.icmp",
+    f"{ANALYSIS_RULES}.sockets", f"{ANALYSIS_RULES}.statistics", f"{ANALYSIS_RULES}.system",
+])
+def test_analysis_modules_are_side_effect_free_inference(name):
+    """Phase 15.3: no processes, files, network, time, randomness, threads or dynamic loading."""
+    for module in imported_modules(name):
+        if module.startswith(PACKAGE + "."):
+            assert is_analysis_input_module(module), f"{name} imports {module}"
+        else:
+            assert module in ANALYSIS_STANDARD_MODULES, f"{name} imports {module}"
+
+
+def not_requested_result(modules, operation_id, kind, target=None):
+    status = modules[f"{SNAPSHOT}.status"]
+    snapshot_models = modules[f"{SNAPSHOT}.models"]
+    issue = snapshot_models.CollectionIssue(
+        code="not_requested", message=status.COLLECTION_ISSUE_MESSAGES["not_requested"],
+    )
+    return snapshot_models.CollectionResult(
+        operation_id=operation_id, source=status.COLLECTION_SOURCES[kind], target=target,
+        status=status.CollectionStatus.NOT_COLLECTED, issues=(issue,),
+    )
+
+
+def test_analysis_interface_works_without_ui_service_collectors_or_command_execution(
+    monkeypatch, subprocess_run, system_command, capsys,
+):
+    """Phase 15.5: analyze_snapshot imports and runs with every execution and UI module blocked."""
+    read_input = Mock(side_effect=AssertionError("Analysis must not request input"))
+    monkeypatch.setattr("builtins.input", read_input)
+    blocked = [SERVICE, RUNNER, FILE_READER, f"{SNAPSHOT}.collector", f"{SNAPSHOT}.interpretation", SERIALIZATION]
+    for domain in DOMAINS:
+        blocked.append(domain_module(domain, "collector"))
+        blocked.append(domain_module(domain, "parser"))
+
+    with patch.dict(sys.modules):
+        fresh_package_modules()
+        block_ui_modules()
+        for name in blocked:
+            sys.modules[name] = None
+
+        report_builder = importlib.import_module(REPORT_BUILDER)
+        modules = {}
+        for name in (f"{SNAPSHOT}.models", f"{SNAPSHOT}.status"):
+            modules[name] = importlib.import_module(name)
+        started = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        snapshot = modules[f"{SNAPSHOT}.models"].DiagnosticSnapshot(
+            schema_version=1, snapshot_id="3f2b8c1e-9d4a-4b6e-8f10-2a7c5d9e1b34", started_at=started,
+            finished_at=started + timedelta(seconds=1), duration_seconds=1.0,
+            routing=not_requested_result(modules, "routing", "routing"),
+            interfaces=not_requested_result(modules, "interfaces", "interfaces"),
+            listening_sockets=not_requested_result(modules, "listening_sockets", "listening_sockets"),
+            pings=(), dns_query=not_requested_result(modules, "dns.query", "dns.query", "example.com"),
+            dns_latency=not_requested_result(modules, "dns.latency", "dns.latency", "example.com"),
+            dns_addresses=(),
+        )
+
+        report = report_builder.analyze_snapshot(snapshot)
+
+        assert type(report) is sys.modules[f"{ANALYSIS}.models"].AnalysisReport
+        assert report.snapshot_id == snapshot.snapshot_id
+        assert report.findings == ()
+        for name in blocked:
+            assert sys.modules[name] is None
+
+    subprocess_run.assert_not_called()
+    system_command.assert_not_called()
+    read_input.assert_not_called()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
+
+
+def test_service_analysis_entry_point_is_the_report_builder_function():
+    from network_diagnostic import diagnostic_service
+    from network_diagnostic.diagnostic_analysis import report_builder
+
+    assert diagnostic_service.analyze_snapshot is report_builder.analyze_snapshot
 
 
 def test_snapshot_models_are_data_only_and_independent_of_execution_and_ui():
