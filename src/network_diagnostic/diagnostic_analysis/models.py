@@ -6,6 +6,8 @@ The models keep five things apart:
 - DiagnosticFinding: an observed situation that a rule matched, with its evidence.
 - RuleEvaluation: the outcome of evaluating one rule for one target, also when the
   rule did not match, lacked data or did not apply.
+- RuleResult: what one rule returns, its evaluations and the findings of the
+  evaluations that matched.
 - DiagnosticConclusion: an inference from findings, with the strength of its
   evidence, possible (unconfirmed) causes and limitations.
 - AnalysisReport: everything produced for one snapshot by one ruleset version.
@@ -25,7 +27,9 @@ from uuid import UUID
 from network_diagnostic.common.validation import ASCII_DIGITS, ASCII_LETTERS, has_only_characters
 
 MAX_IDENTIFIER_LENGTH = 128
-MAX_TARGET_LENGTH = 254
+# A target can name a snapshot operation: "dns.addresses:" plus a DNS target of
+# at most 254 characters.
+MAX_TARGET_LENGTH = 268
 MAX_UNIT_LENGTH = 32
 MAX_TEXT_LENGTH = 2000
 MAX_VERSION_LENGTH = 32
@@ -80,6 +84,11 @@ def _check_identifier(value, name: str) -> None:
         raise ValueError(f"{name} must be a non-empty identifier of at most {MAX_IDENTIFIER_LENGTH} characters")
     if not has_only_characters(value, IDENTIFIER_CHARACTERS):
         raise ValueError(f"{name} may contain only ASCII letters, digits and . _ : -")
+
+
+def check_identifier(value, name: str) -> None:
+    """Raise ValueError unless value is a valid analysis identifier (for example a rule_id)."""
+    _check_identifier(value, name)
 
 
 def _check_token(value, name: str, maximum: int) -> None:
@@ -191,7 +200,9 @@ class DiagnosticFinding:
     """An observed situation matched by a rule; never an unconfirmed root cause.
 
     finding_id is unique within one report and chosen deterministically by the
-    engine. evidence holds at least one Evidence and no duplicates.
+    rule. evidence holds at least one Evidence and no duplicates. target names
+    the evaluated target of the MATCHED RuleEvaluation that the finding belongs
+    to; None (the default) belongs to the rule's evaluation without a target.
     """
 
     finding_id: str
@@ -201,10 +212,13 @@ class DiagnosticFinding:
     title: str
     description: str
     evidence: tuple
+    target: Optional[str] = None
 
     def __post_init__(self) -> None:
         _check_identifier(self.finding_id, "finding_id")
         _check_identifier(self.rule_id, "rule_id")
+        if self.target is not None:
+            _check_token(self.target, "target", MAX_TARGET_LENGTH)
         _check_identifier(self.category, "category")
         _check_enum(self.severity, Severity, "severity")
         _check_text(self.title, "title")
@@ -244,6 +258,80 @@ class RuleEvaluation:
         needs_reason = (EvaluationStatus.INSUFFICIENT_DATA, EvaluationStatus.NOT_APPLICABLE)
         if self.status in needs_reason and self.reason is None:
             raise ValueError("an evaluation that is not performed needs a reason")
+
+
+def _evaluation_statuses(evaluations) -> dict:
+    """Check the evaluations and return {(rule_id, target): status}.
+
+    A (rule_id, target) pair is evaluated at most once, and one rule
+    evaluates either a single result without a target or only targets.
+    """
+    statuses = {}
+    untargeted_rules = set()
+    targeted_rules = set()
+    for evaluation in evaluations:
+        if type(evaluation) is not RuleEvaluation:
+            raise ValueError("evaluations must contain only RuleEvaluation items")
+        key = (evaluation.rule_id, evaluation.target)
+        if key in statuses:
+            raise ValueError("a rule can be evaluated only once per target")
+        statuses[key] = evaluation.status
+        if evaluation.target is None:
+            untargeted_rules.add(evaluation.rule_id)
+        else:
+            targeted_rules.add(evaluation.rule_id)
+    for rule_id in untargeted_rules:
+        if rule_id in targeted_rules:
+            raise ValueError("a rule cannot mix an evaluation without a target with targeted evaluations")
+    return statuses
+
+
+def _check_findings_match_evaluations(findings, statuses) -> None:
+    """Every finding has a MATCHED evaluation of the same rule and target, and vice versa."""
+    matched_with_finding = set()
+    for finding in findings:
+        key = (finding.rule_id, finding.target)
+        if statuses.get(key) is not EvaluationStatus.MATCHED:
+            raise ValueError("a finding needs a MATCHED evaluation of the same rule and target")
+        matched_with_finding.add(key)
+    for key, status in statuses.items():
+        if status is EvaluationStatus.MATCHED and key not in matched_with_finding:
+            raise ValueError("a MATCHED evaluation needs at least one finding")
+
+
+@dataclass(frozen=True)
+class RuleResult:
+    """The evaluations and findings returned by one rule; data only, no callables.
+
+    Every evaluation is reported, also NOT_MATCHED, INSUFFICIENT_DATA and
+    NOT_APPLICABLE ones. Within the result:
+
+    - a (rule_id, target) pair is evaluated at most once, and one rule
+      evaluates either a single result without a target or only targets;
+    - finding_id values are unique;
+    - every finding belongs to a MATCHED evaluation with the same rule_id and
+      target, and every MATCHED evaluation has at least one finding.
+
+    Whether the rule_id belongs to the rule that returned the result and
+    whether the evidence comes from the analysed snapshot is checked by the
+    rule execution engine.
+    """
+
+    evaluations: tuple
+    findings: tuple = ()
+
+    def __post_init__(self) -> None:
+        _check_tuple(self.evaluations, "evaluations")
+        _check_tuple(self.findings, "findings")
+        statuses = _evaluation_statuses(self.evaluations)
+        finding_ids = set()
+        for finding in self.findings:
+            if type(finding) is not DiagnosticFinding:
+                raise ValueError("findings must contain only DiagnosticFinding items")
+            if finding.finding_id in finding_ids:
+                raise ValueError("finding_id must be unique within a rule result")
+            finding_ids.add(finding.finding_id)
+        _check_findings_match_evaluations(self.findings, statuses)
 
 
 @dataclass(frozen=True)
@@ -301,6 +389,9 @@ class AnalysisReport:
     package version and the snapshot schema version. Empty tuples mean that
     nothing was found, evaluated or concluded; data that was missing is reported
     as RuleEvaluation with INSUFFICIENT_DATA, not as an absent finding.
+    Findings and evaluations follow the same rules as in RuleResult: every
+    finding belongs to a MATCHED evaluation of its rule and target, and every
+    MATCHED evaluation has at least one finding.
     """
 
     snapshot_id: str
@@ -327,14 +418,7 @@ class AnalysisReport:
             if finding.finding_id in finding_ids:
                 raise ValueError("finding_id must be unique within a report")
             finding_ids.add(finding.finding_id)
-        evaluated = set()
-        for evaluation in self.evaluations:
-            if type(evaluation) is not RuleEvaluation:
-                raise ValueError("evaluations must contain only RuleEvaluation items")
-            key = (evaluation.rule_id, evaluation.target)
-            if key in evaluated:
-                raise ValueError("a rule can be evaluated only once per target")
-            evaluated.add(key)
+        statuses = _evaluation_statuses(self.evaluations)
         conclusion_ids = set()
         for conclusion in self.conclusions:
             if type(conclusion) is not DiagnosticConclusion:
@@ -345,3 +429,4 @@ class AnalysisReport:
             for finding_id in conclusion.supporting_findings + conclusion.contradicting_findings:
                 if finding_id not in finding_ids:
                     raise ValueError("a conclusion refers to a finding that is not in the report")
+        _check_findings_match_evaluations(self.findings, statuses)

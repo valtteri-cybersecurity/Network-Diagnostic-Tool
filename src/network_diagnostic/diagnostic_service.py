@@ -33,6 +33,10 @@ collection is possible with ping_targets=(), address_hostnames=() and
 include_dns_query=False and include_dns_latency=False; the include_* flags and
 empty target tuples disable the matching operations. The "localhost" and
 "gateway" pings stay on the local host and local network.
+
+analyze_snapshot() analyses an already collected DiagnosticSnapshot and returns
+an AnalysisReport. It runs no command, collects nothing and does not modify the
+snapshot; an invalid snapshot raises ValueError.
 """
 
 from typing import Sequence
@@ -40,6 +44,8 @@ from typing import Sequence
 from network_diagnostic.common.deadline import call_with_deadline
 from network_diagnostic.common.exceptions import ValidationError
 from network_diagnostic.common.validation import validate_host
+# Public analysis entry point; implemented in the analysis package.
+from network_diagnostic.diagnostic_analysis.report_builder import analyze_snapshot
 from network_diagnostic.diagnostics.dns import analysis as dns_analysis
 from network_diagnostic.diagnostics.dns import collector as dns_collector
 from network_diagnostic.diagnostics.dns.collector import (
@@ -65,7 +71,7 @@ from network_diagnostic.snapshot.collector import DEFAULT_PING_TARGETS, collect_
 
 __all__ = [
     "ADDRESS_LOOKUP_HOSTNAMES", "DEFAULT_DNS_HOSTNAME", "DEFAULT_PING_TARGETS",
-    "collect_diagnostic_snapshot", "get_connection_status", "get_dns_configuration",
+    "analyze_snapshot", "collect_diagnostic_snapshot", "get_connection_status", "get_dns_configuration",
     "get_interface_statistics", "get_listening_ports", "get_local_ip_configuration",
     "get_network_interfaces", "get_routing_snapshot", "get_system_info", "lookup_ip_addresses",
     "run_dns_latency_test", "run_dns_query", "run_ping_diagnostic",

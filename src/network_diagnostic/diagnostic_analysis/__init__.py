@@ -1,1 +1,1 @@
-"""Evidence-based analysis of diagnostic snapshots: data models only (phase 15.1)."""
+"""Evidence-based analysis of diagnostic snapshots; the entry point is report_builder.analyze_snapshot()."""

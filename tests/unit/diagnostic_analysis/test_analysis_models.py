@@ -11,7 +11,7 @@ import pytest
 from network_diagnostic.diagnostic_analysis import models
 from network_diagnostic.diagnostic_analysis.models import (
     AnalysisReport, DiagnosticConclusion, DiagnosticFinding, EvaluationStatus, Evidence, EvidenceStrength,
-    RuleEvaluation, Severity,
+    RuleEvaluation, RuleResult, Severity, check_identifier,
 )
 
 SNAPSHOT_ID = "6f1c2a4e-8b3d-4c5e-9f7a-1b2c3d4e5f60"
@@ -270,7 +270,16 @@ def test_finding_has_no_callable_or_command_fields():
     names = []
     for item in dataclasses.fields(DiagnosticFinding):
         names.append(item.name)
-    assert names == ["finding_id", "rule_id", "category", "severity", "title", "description", "evidence"]
+    assert names == ["finding_id", "rule_id", "category", "severity", "title", "description", "evidence", "target"]
+
+
+def test_finding_target_is_optional_and_validated():
+    assert make_finding().target is None
+    assert make_finding(target="eth0").target == "eth0"
+    for target in ("", "a b", "eth\n0", 5, "a" * (models.MAX_TARGET_LENGTH + 1)):
+        with pytest.raises(ValueError) as caught:
+            make_finding(target=target)
+        assert "target" in str(caught.value)
 
 
 # --- RuleEvaluation ------------------------------------------------------------------
@@ -489,6 +498,42 @@ def test_report_rejects_a_rule_evaluated_twice_for_the_same_target():
     )
 
 
+MATCHED_GATEWAY = RuleEvaluation("icmp.gateway_unreachable", EvaluationStatus.MATCHED)
+
+
+@pytest.mark.parametrize(("findings", "evaluations", "message"), [
+    # Phase 15.6: a report states every finding together with its MATCHED evaluation.
+    ((make_finding(),), (), "a finding needs a MATCHED evaluation of the same rule and target"),
+    (
+        (make_finding(),), (RuleEvaluation("icmp.gateway_unreachable", EvaluationStatus.NOT_MATCHED),),
+        "a finding needs a MATCHED evaluation of the same rule and target",
+    ),
+    (
+        (make_finding(target="eth0"),), (MATCHED_GATEWAY,),
+        "a finding needs a MATCHED evaluation of the same rule and target",
+    ),
+    ((), (MATCHED_GATEWAY,), "a MATCHED evaluation needs at least one finding"),
+    (
+        (make_finding(),),
+        (MATCHED_GATEWAY, RuleEvaluation("icmp.gateway_unreachable", EvaluationStatus.NOT_MATCHED, target="eth0")),
+        "a rule cannot mix an evaluation without a target with targeted evaluations",
+    ),
+])
+def test_report_rejects_findings_that_contradict_its_evaluations(findings, evaluations, message):
+    assert_rejected(
+        AnalysisReport, message, snapshot_id=SNAPSHOT_ID, ruleset_version="1", findings=findings,
+        evaluations=evaluations,
+    )
+
+
+def test_report_accepts_several_findings_of_one_matched_evaluation():
+    second = make_finding(finding_id="finding-2", title="Another observation")
+
+    report = AnalysisReport(SNAPSHOT_ID, "1", findings=(make_finding(), second), evaluations=(MATCHED_GATEWAY,))
+
+    assert len(report.findings) == 2
+
+
 @pytest.mark.parametrize("name, item", [
     ("findings", make_evidence()),
     ("evaluations", make_evidence()),
@@ -545,3 +590,126 @@ def test_importing_the_models_has_no_side_effects(subprocess_run, system_command
     read_input.assert_not_called()
     subprocess_run.assert_not_called()
     system_command.assert_not_called()
+
+
+# --- RuleResult --------------------------------------------------------------------
+
+MATCHED = EvaluationStatus.MATCHED
+
+
+def evaluation(status=MATCHED, target=None, rule_id="icmp.gateway_unreachable"):
+    reason = None
+    if status in (EvaluationStatus.INSUFFICIENT_DATA, EvaluationStatus.NOT_APPLICABLE):
+        reason = "Gateway ping was not collected."
+    return RuleEvaluation(rule_id=rule_id, status=status, target=target, reason=reason)
+
+
+def test_rule_result_with_matched_evaluation_and_its_finding():
+    result = RuleResult(evaluations=(evaluation(),), findings=(make_finding(),))
+
+    assert result.evaluations == (evaluation(),)
+    assert result.findings == (make_finding(),)
+
+
+@pytest.mark.parametrize("status", [
+    EvaluationStatus.NOT_MATCHED, EvaluationStatus.INSUFFICIENT_DATA, EvaluationStatus.NOT_APPLICABLE,
+])
+def test_rule_result_without_findings_keeps_every_other_status(status):
+    result = RuleResult(evaluations=(evaluation(status),))
+
+    assert result.evaluations[0].status is status
+    assert result.findings == ()
+
+
+def test_rule_result_matches_findings_to_targeted_evaluations():
+    result = RuleResult(
+        evaluations=(evaluation(target="eth0"), evaluation(EvaluationStatus.NOT_MATCHED, target="wlan0")),
+        findings=(make_finding(finding_id="f-eth0-1", target="eth0"), make_finding(finding_id="f-eth0-2", target="eth0")),
+    )
+
+    assert len(result.findings) == 2
+
+
+def test_rule_result_may_be_empty_as_data():
+    assert RuleResult(evaluations=()).findings == ()
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"evaluations": [evaluation()]}, "evaluations must be a tuple"),
+    ({"evaluations": (make_evidence(),)}, "evaluations must contain only RuleEvaluation items"),
+    ({"findings": [make_finding()]}, "findings must be a tuple"),
+    ({"findings": (evaluation(),)}, "findings must contain only DiagnosticFinding items"),
+])
+def test_rule_result_rejects_other_containers_and_items(changes, message):
+    values = {"evaluations": (evaluation(),), "findings": (make_finding(),)}
+    values.update(changes)
+
+    with pytest.raises(ValueError) as caught:
+        RuleResult(**values)
+
+    assert str(caught.value) == message
+
+
+def test_rule_result_rejects_conflicting_evaluations_of_one_target():
+    with pytest.raises(ValueError) as caught:
+        RuleResult(evaluations=(evaluation(target="eth0"), evaluation(EvaluationStatus.NOT_MATCHED, target="eth0")))
+
+    assert str(caught.value) == "a rule can be evaluated only once per target"
+
+
+def test_rule_result_rejects_mixing_untargeted_and_targeted_evaluations():
+    with pytest.raises(ValueError) as caught:
+        RuleResult(evaluations=(
+            evaluation(EvaluationStatus.NOT_MATCHED), evaluation(EvaluationStatus.NOT_MATCHED, target="eth0"),
+        ))
+
+    assert str(caught.value) == "a rule cannot mix an evaluation without a target with targeted evaluations"
+
+
+def test_rule_result_rejects_duplicate_finding_ids():
+    with pytest.raises(ValueError) as caught:
+        RuleResult(evaluations=(evaluation(),), findings=(make_finding(), make_finding()))
+
+    assert str(caught.value) == "finding_id must be unique within a rule result"
+
+
+@pytest.mark.parametrize(("evaluations", "finding"), [
+    ((evaluation(EvaluationStatus.NOT_MATCHED),), make_finding()),
+    ((evaluation(EvaluationStatus.INSUFFICIENT_DATA),), make_finding()),
+    ((evaluation(EvaluationStatus.NOT_APPLICABLE),), make_finding()),
+    ((evaluation(target="eth0"),), make_finding()),
+    ((evaluation(),), make_finding(target="eth0")),
+    ((evaluation(),), make_finding(rule_id="dns.other_rule")),
+])
+def test_rule_result_rejects_a_finding_without_its_matched_evaluation(evaluations, finding):
+    with pytest.raises(ValueError) as caught:
+        RuleResult(evaluations=evaluations, findings=(finding,))
+
+    assert str(caught.value) == "a finding needs a MATCHED evaluation of the same rule and target"
+
+
+def test_rule_result_rejects_a_matched_evaluation_without_a_finding():
+    with pytest.raises(ValueError) as caught:
+        RuleResult(evaluations=(evaluation(target="eth0"), evaluation(target="wlan0")),
+                   findings=(make_finding(target="eth0"),))
+
+    assert str(caught.value) == "a MATCHED evaluation needs at least one finding"
+
+
+def test_rule_result_is_immutable_and_holds_no_callables():
+    result = RuleResult(evaluations=(evaluation(),), findings=(make_finding(),))
+    names = []
+    for item in dataclasses.fields(RuleResult):
+        names.append(item.name)
+
+    assert names == ["evaluations", "findings"]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.findings = ()
+
+
+def test_check_identifier_is_the_shared_identifier_rule():
+    check_identifier("icmp.gateway_unreachable", "rule_id")
+    with pytest.raises(ValueError) as caught:
+        check_identifier("bad id", "rule_id")
+
+    assert str(caught.value) == "rule_id may contain only ASCII letters, digits and . _ : -"
