@@ -1,5 +1,6 @@
 import math
 from datetime import datetime, timedelta, timezone, tzinfo
+from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -107,7 +108,8 @@ def ping_result(target="internet", value=None):
 
 
 def address_result(target="example.com", value=None):
-    value = value if value is not None else valid_value("dns.addresses", target)
+    if value is None:
+        value = valid_value("dns.addresses", target)
     return completed(f"dns.addresses:{target}", "system_resolver", target, value)
 
 
@@ -268,16 +270,18 @@ def test_unsuccessful_statuses_require_issues(status):
 
 
 def code_cases():
-    return [
-        pytest.param(status, code, code in allowed, id=f"{status.value}-{code}")
-        for status, allowed in ALLOWED_CODES.items()
-        for code in COLLECTION_ISSUE_MESSAGES
-    ]
+    cases = []
+    for status, allowed in ALLOWED_CODES.items():
+        for code in COLLECTION_ISSUE_MESSAGES:
+            cases.append(pytest.param(status, code, code in allowed, id=f"{status.value}-{code}"))
+    return cases
 
 
 @pytest.mark.parametrize(("status", "code", "valid"), code_cases())
 def test_issue_code_must_match_status(status, code, valid):
-    field = "gateway" if status is S.PARTIAL else None
+    field = None
+    if status is S.PARTIAL:
+        field = "gateway"
     if valid:
         assert routing_result(status, issues=(issue(code, field),)).issues[0].code == code
     else:
@@ -431,24 +435,19 @@ def test_issue_rejects_str_subclass_code_message_and_field():
 
 
 @pytest.mark.parametrize(
-    "build",
+    ("operation_id", "source", "target"),
     [
-        lambda: CollectionResult(AlwaysEqualStr("routing"), "linux_routing", None, S.COMPLETED, 1, **timing()),
-        lambda: CollectionResult("routing", AlwaysEqualStr("linux_routing"), None, S.COMPLETED, 1, **timing()),
-        lambda: CollectionResult(
-            "ping.internet", "icmp_echo", AlwaysEqualStr("internet"), S.COMPLETED, 1, **timing()),
-        lambda: CollectionResult(
-            AlwaysEqualStr("ping.internet"), "icmp_echo", "internet", S.COMPLETED, 1, **timing()),
-        lambda: CollectionResult(
-            "dns.query", "system_resolver", AlwaysEqualStr("example.com"), S.COMPLETED, 1, **timing()),
-        lambda: CollectionResult(
-            "dns.addresses:example.com", "system_resolver", AlwaysEqualStr("example.com"), S.COMPLETED, 1,
-            **timing()),
+        (AlwaysEqualStr("routing"), "linux_routing", None),
+        ("routing", AlwaysEqualStr("linux_routing"), None),
+        ("ping.internet", "icmp_echo", AlwaysEqualStr("internet")),
+        (AlwaysEqualStr("ping.internet"), "icmp_echo", "internet"),
+        ("dns.query", "system_resolver", AlwaysEqualStr("example.com")),
+        ("dns.addresses:example.com", "system_resolver", AlwaysEqualStr("example.com")),
     ],
 )
-def test_result_rejects_str_subclass_identifiers(build):
+def test_result_rejects_str_subclass_identifiers(operation_id, source, target):
     with pytest.raises(ValueError):
-        build()
+        CollectionResult(operation_id, source, target, S.COMPLETED, 1, **timing())
 
 
 DNS_OPERATIONS = [
@@ -458,7 +457,7 @@ DNS_OPERATIONS = [
 ]
 
 
-@pytest.mark.parametrize(("name", "source", "template"), DNS_OPERATIONS, ids=[o[0] for o in DNS_OPERATIONS])
+@pytest.mark.parametrize(("name", "source", "template"), DNS_OPERATIONS, ids=["dns.query", "dns.latency", "dns.addresses"])
 @pytest.mark.parametrize(
     "target",
     ["+short", "@1.1.1.1", "a\tb", "a\x00b", "a\r", "a\n", "-x", "a" * 255],
@@ -560,8 +559,14 @@ def test_snapshot_accepts_valid_sections_and_preserves_order():
 
     snapshot = make_snapshot(pings=pings, dns_addresses=addresses)
 
-    assert [r.target for r in snapshot.pings] == ["google.com", "localhost", "gateway", "internet"]
-    assert [r.target for r in snapshot.dns_addresses] == ["b.example", "a.example"]
+    targets = []
+    for r in snapshot.pings:
+        targets.append(r.target)
+    assert targets == ["google.com", "localhost", "gateway", "internet"]
+    targets = []
+    for r in snapshot.dns_addresses:
+        targets.append(r.target)
+    assert targets == ["b.example", "a.example"]
 
 
 @pytest.mark.parametrize("version", [0, 2, -1, True, 1.0, "1", None])
@@ -671,16 +676,20 @@ def test_snapshot_rejects_invalid_group_content(group, bad):
 
 
 def test_snapshot_rejects_more_than_four_pings():
-    targets = ("localhost", "gateway", "internet", "google.com")
+    pings = []
+    for target in ("localhost", "gateway", "internet", "google.com", "internet"):
+        pings.append(ping_result(target))
     with pytest.raises(ValueError):
-        make_snapshot(pings=tuple(ping_result(t) for t in targets) + (ping_result("internet"),))
+        make_snapshot(pings=tuple(pings))
 
 
 def test_snapshot_accepts_exactly_four_address_results_and_rejects_five():
-    names = [f"h{i}.example" for i in range(5)]
-    assert len(make_snapshot(dns_addresses=tuple(address_result(n) for n in names[:4])).dns_addresses) == 4
+    results = []
+    for number in range(5):
+        results.append(address_result(f"h{number}.example"))
+    assert len(make_snapshot(dns_addresses=tuple(results[:4])).dns_addresses) == 4
     with pytest.raises(ValueError):
-        make_snapshot(dns_addresses=tuple(address_result(n) for n in names))
+        make_snapshot(dns_addresses=tuple(results))
 
 
 def test_snapshot_rejects_duplicate_ping_targets():
@@ -793,7 +802,10 @@ def test_snapshot_does_not_copy_values_and_shows_later_mutation():
     assert snapshot.interfaces.value is interfaces
     assert snapshot.listening_sockets.value is sockets
     assert snapshot.pings is pings
-    assert [item.device for item in snapshot.interfaces.value] == ["eth0", "wlan0"]
+    devices = []
+    for item in snapshot.interfaces.value:
+        devices.append(item.device)
+    assert devices == ["eth0", "wlan0"]
 
 
 def test_validate_passes_on_valid_snapshot_and_can_be_repeated():
@@ -848,19 +860,40 @@ def test_result_validate_catches_mutation():
         result.validate()
 
 
-@pytest.mark.parametrize(
-    "build",
-    [
-        lambda: CollectionResult("routing", "linux_routing", None, S.FAILED, issues=(issue("command_failed"),),
-                                 started_at=object(), finished_at=T1, duration_seconds=1),
-        lambda: CollectionResult(["routing"], "linux_routing", None, S.COMPLETED, RoutingSnapshot(), **timing()),
-        lambda: CollectionResult("routing", ["x"], None, S.COMPLETED, RoutingSnapshot(), **timing()),
-        lambda: CollectionResult("routing", "linux_routing", None, S.COMPLETED, RoutingSnapshot(),
-                                 started_at=T0, finished_at=T1, duration_seconds=object()),
-        lambda: make_snapshot(snapshot_id=["x"]),
-        lambda: make_snapshot(started_at=object()),
-    ],
-)
+def build_result_with_object_start_time():
+    CollectionResult("routing", "linux_routing", None, S.FAILED, issues=(issue("command_failed"),),
+                     started_at=object(), finished_at=T1, duration_seconds=1)
+
+
+def build_result_with_list_operation_id():
+    CollectionResult(["routing"], "linux_routing", None, S.COMPLETED, RoutingSnapshot(), **timing())
+
+
+def build_result_with_list_source():
+    CollectionResult("routing", ["x"], None, S.COMPLETED, RoutingSnapshot(), **timing())
+
+
+def build_result_with_object_duration():
+    CollectionResult("routing", "linux_routing", None, S.COMPLETED, RoutingSnapshot(),
+                     started_at=T0, finished_at=T1, duration_seconds=object())
+
+
+def build_snapshot_with_list_id():
+    make_snapshot(snapshot_id=["x"])
+
+
+def build_snapshot_with_object_start_time():
+    make_snapshot(started_at=object())
+
+
+@pytest.mark.parametrize("build", [
+    build_result_with_object_start_time,
+    build_result_with_list_operation_id,
+    build_result_with_list_source,
+    build_result_with_object_duration,
+    build_snapshot_with_list_id,
+    build_snapshot_with_object_start_time,
+])
 def test_invalid_types_raise_value_error_not_type_error(build):
     with pytest.raises(ValueError):
         build()
@@ -947,8 +980,12 @@ def test_nested_value_must_have_completed_execution_status(operation_id, executi
     target = "internet"
     value = valid_value(operation_id, target)
     value.execution_status = execution_status
-    source = "icmp_echo" if operation_id.startswith("ping") else (
-        "dns_response" if operation_id == "dns.latency" else "system_resolver")
+    if operation_id.startswith("ping"):
+        source = "icmp_echo"
+    elif operation_id == "dns.latency":
+        source = "dns_response"
+    else:
+        source = "system_resolver"
 
     with pytest.raises(ValueError):
         CollectionResult(operation_id, source, target, S.COMPLETED, value, **timing())
@@ -958,7 +995,10 @@ def test_nested_value_must_have_completed_execution_status(operation_id, executi
 def test_ping_value_target_must_equal_the_alias_not_an_address(alias):
     ok = PingResult(target=alias, execution_status=COMPLETE)
     assert CollectionResult(f"ping.{alias}", "icmp_echo", alias, S.COMPLETED, ok, **timing()).value is ok
-    for wrong in ("8.8.8.8", "127.0.0.1", "", "internet" if alias != "internet" else "gateway", None, 5):
+    other_alias = "internet"
+    if alias == "internet":
+        other_alias = "gateway"
+    for wrong in ("8.8.8.8", "127.0.0.1", "", other_alias, None, 5):
         bad = PingResult(target=wrong, execution_status=COMPLETE)
         with pytest.raises(ValueError):
             CollectionResult(f"ping.{alias}", "icmp_echo", alias, S.COMPLETED, bad, **timing())
@@ -1012,7 +1052,9 @@ def test_packet_loss_rejects_values_outside_zero_to_hundred(bad):
      (None, 5, True), (4, None, True), (None, None, True)],
 )
 def test_ping_received_must_not_exceed_sent(sent, received, valid):
-    check = accepted if valid else rejected
+    check = rejected
+    if valid:
+        check = accepted
     check(ping_with, packets_sent=sent, packets_received=received)
 
 
@@ -1031,7 +1073,9 @@ def test_ping_counts_accept_none_zero_and_large_integers(field, good):
 @pytest.mark.parametrize(("count", "valid"), [(None, True), (0, True), (1, True), (65535, True),
                                                (65536, False), (-1, False), (2**31, False)])
 def test_dns_answer_count_is_limited_to_sixteen_bits(count, valid):
-    check = accepted if valid else rejected
+    check = rejected
+    if valid:
+        check = accepted
     check(latency_with, answer_count=count)
 
 
@@ -1047,7 +1091,9 @@ def test_dns_answer_count_rejects_bool_float_and_other_types(bad):
 @pytest.mark.parametrize(("value", "valid"), [(None, True), (True, True), (False, True),
                                                (1, False), (0, False), ("true", False)])
 def test_flags_accept_only_bool_or_none(build, field, value, valid):
-    check = accepted if valid else rejected
+    check = rejected
+    if valid:
+        check = accepted
     check(build, **{field: value})
 
 
@@ -1144,14 +1190,18 @@ def test_dns_query_ip_address_rejects_invalid_syntax(bad):
     ],
 )
 def test_dns_address_lists_validate_version_and_syntax(fields, valid):
-    check = accepted if valid else rejected
+    check = rejected
+    if valid:
+        check = accepted
     check(addresses_with, **fields)
 
 
 @pytest.mark.parametrize("field", ["port", "peer"])
 @pytest.mark.parametrize("good", [None, "*", "0", "1", "22", "65535", "00080"])
 def test_socket_ports_accept_star_and_range(field, good):
-    key = "local_port" if field == "port" else "peer_port"
+    key = "peer_port"
+    if field == "port":
+        key = "local_port"
     accepted(sockets_with, **{key: good})
 
 
@@ -1216,7 +1266,9 @@ def test_routing_hostname_rejects_control_characters(char):
     [("\x1f", False), ("\x20", True), ("\x7e", True), ("\x7f", False), ("\x9f", False), ("\xa0", True), ("é", True)],
 )
 def test_control_character_range_has_exact_boundaries(char, valid):
-    check = accepted if valid else rejected
+    check = rejected
+    if valid:
+        check = accepted
     check(interfaces_with, connection="a" + char + "b")
 
 
@@ -1316,7 +1368,11 @@ def test_partial_routing_issue_field_must_be_unavailable_in_value(field):
     assert partial_routing([issue("command_failed", field)]).value is not None
     with pytest.raises(ValueError):
         partial_routing([issue("command_failed", field)], **{field: available[field]})
-    other = next(name for name in available if name != field)
+    other = None
+    for name in available:
+        if name != field:
+            other = name
+            break
     assert partial_routing([issue("command_failed", field)], **{other: available[other]}).value is not None
 
 
@@ -1362,7 +1418,10 @@ def test_distinct_issue_pairs_are_accepted():
 
 
 def test_maximum_valid_partial_routing_has_twenty_three_codes_times_five_fields():
-    issues = [issue(code, name) for code in PARTIAL_CODES for name in ROUTING_FIELD_NAMES]
+    issues = []
+    for code in PARTIAL_CODES:
+        for name in ROUTING_FIELD_NAMES:
+            issues.append(issue(code, name))
 
     result = partial_routing(issues)
 
@@ -1372,7 +1431,10 @@ def test_maximum_valid_partial_routing_has_twenty_three_codes_times_five_fields(
 
 
 def test_one_duplicate_among_many_issues_is_rejected():
-    issues = [issue(code, name) for code in PARTIAL_CODES for name in ROUTING_FIELD_NAMES]
+    issues = []
+    for code in PARTIAL_CODES:
+        for name in ROUTING_FIELD_NAMES:
+            issues.append(issue(code, name))
     issues.append(issues[17])
 
     with pytest.raises(ValueError):
@@ -1390,17 +1452,49 @@ def test_validate_catches_duplicate_issue_added_after_construction():
 # --- Snapshot-level checks of nested values -----------------------------------
 
 
+def set_nan_ping_average(snapshot):
+    snapshot.pings[0].value.avg_rtt_ms = NAN
+
+
+def set_wrong_ping_target(snapshot):
+    snapshot.pings[0].value.target = "gateway"
+
+
+def set_too_large_answer_count(snapshot):
+    snapshot.dns_latency.value.answer_count = 65536
+
+
+def set_invalid_query_address(snapshot):
+    snapshot.dns_query.value.ip_address = "999.9.9.9"
+
+
+def add_ipv6_address_to_ipv4_list(snapshot):
+    snapshot.dns_addresses[0].value.ipv4_addresses.append("::1")
+
+
+def set_escape_in_connection(snapshot):
+    snapshot.interfaces.value[0].connection = "x\x1b"
+
+
+def set_too_large_local_port(snapshot):
+    snapshot.listening_sockets.value[0].local_port = "65536"
+
+
+def set_errors_in_completed_routing(snapshot):
+    snapshot.routing.value.errors = {"gateway": "late"}
+
+
 @pytest.mark.parametrize(
     ("section", "mutate"),
     [
-        ("pings", lambda s: setattr(s.pings[0].value, "avg_rtt_ms", NAN)),
-        ("pings", lambda s: setattr(s.pings[0].value, "target", "gateway")),
-        ("dns_latency", lambda s: setattr(s.dns_latency.value, "answer_count", 65536)),
-        ("dns_query", lambda s: setattr(s.dns_query.value, "ip_address", "999.9.9.9")),
-        ("dns_addresses", lambda s: s.dns_addresses[0].value.ipv4_addresses.append("::1")),
-        ("interfaces", lambda s: setattr(s.interfaces.value[0], "connection", "x\x1b")),
-        ("listening_sockets", lambda s: setattr(s.listening_sockets.value[0], "local_port", "65536")),
-        ("routing", lambda s: setattr(s.routing.value, "errors", {"gateway": "late"})),
+        ("pings", set_nan_ping_average),
+        ("pings", set_wrong_ping_target),
+        ("dns_latency", set_too_large_answer_count),
+        ("dns_query", set_invalid_query_address),
+        ("dns_addresses", add_ipv6_address_to_ipv4_list),
+        ("interfaces", set_escape_in_connection),
+        ("listening_sockets", set_too_large_local_port),
+        ("routing", set_errors_in_completed_routing),
     ],
 )
 def test_snapshot_validate_catches_nested_value_mutation(section, mutate):
@@ -1422,7 +1516,7 @@ def test_snapshot_validate_catches_nested_value_mutation(section, mutate):
 def test_snapshot_section_type_checks_hold_even_if_result_validation_is_bypassed(
     monkeypatch, section, operation_id, source, bad_value,
 ):
-    monkeypatch.setattr(CollectionResult, "validate", lambda self: None)
+    monkeypatch.setattr(CollectionResult, "validate", Mock(return_value=None))
     result = CollectionResult(operation_id, source, None, S.COMPLETED, bad_value, **timing())
 
     with pytest.raises(ValueError):
@@ -1481,7 +1575,10 @@ def test_result_and_snapshot_duration_have_an_exact_safe_integer_bound():
 @pytest.mark.parametrize("scope", ["eth0", "a" * 15, "br-lan.10"])
 def test_ipv6_scope_accepts_conservative_interface_names(build, key, extra, scope):
     address = f"fe80::1%{scope}"
-    accepted(build, **{key: [address] if extra else address})
+    value = address
+    if extra:
+        value = [address]
+    accepted(build, **{key: value})
 
 
 @pytest.mark.parametrize(
@@ -1492,7 +1589,10 @@ def test_ipv6_scope_accepts_conservative_interface_names(build, key, extra, scop
 @pytest.mark.parametrize("scope", ["<script>", "a" * 16, "", "eth 0", "-eth0", "..", "eth0%eth1", "e\x1b"])
 def test_ipv6_scope_rejects_unsafe_or_invalid_names(build, key, extra, scope):
     address = f"fe80::1%{scope}"
-    rejected(build, **{key: [address] if extra else address})
+    value = address
+    if extra:
+        value = [address]
+    rejected(build, **{key: value})
 
 
 @pytest.mark.parametrize("char", ["\u202e", "\u2028", "\u200b", "\ufeff"])

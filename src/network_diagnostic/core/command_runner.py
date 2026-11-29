@@ -7,7 +7,6 @@ with a minimal environment, and read with hard limits on time and output size.
 
 import math
 import os
-import re
 import selectors
 import signal
 import stat
@@ -25,7 +24,7 @@ from network_diagnostic.core.exceptions import (
 )
 from network_diagnostic.core.models import CommandResult
 from network_diagnostic.core.validation import (
-    validate_command_arguments, validate_host, validate_interface_name, validate_timeout,
+    is_ascii_digits, validate_command_arguments, validate_host, validate_interface_name, validate_timeout,
 )
 
 
@@ -58,12 +57,9 @@ READ_LIMIT = "limit"
 MAX_ERROR_DETAIL_CHARS = 200
 TRUNCATED_MARKER = "..."
 
-# 1-999: zero is rejected because some ping versions treat 0 as "no limit".
-_NUMERIC_VALUE = re.compile(r"[1-9][0-9]{0,2}")
-
-
 def _validate_ping_number(value: str) -> None:
-    if _NUMERIC_VALUE.fullmatch(value) is None:
+    # 1-999, without leading zeros: ping may treat zero as "no limit".
+    if not 1 <= len(value) <= 3 or not is_ascii_digits(value) or value.startswith("0"):
         raise ValidationError("Ping count and reply wait must be integers from 1 to 999")
 
 
@@ -270,7 +266,9 @@ def resolve_trusted_executable(
     if trusted_uids is None:
         trusted_uids = TRUSTED_OWNER_UIDS
 
-    real_stop_at = os.path.realpath(stop_at) if stop_at is not None else None
+    real_stop_at = None
+    if stop_at is not None:
+        real_stop_at = os.path.realpath(stop_at)
     violations = []
     seen = []
     for directory in directories:
@@ -539,19 +537,22 @@ def _validate_command_grammar(arguments: list[str], policy: CommandPolicy) -> No
 
 
 def _validate_allowed_codes(allowed_codes: tuple[int, ...]) -> None:
-    if (
-        not isinstance(allowed_codes, tuple) or not allowed_codes
-        or not all(isinstance(code, int) and not isinstance(code, bool) for code in allowed_codes)
-    ):
+    if not isinstance(allowed_codes, tuple) or not allowed_codes:
         raise ValidationError("allowed_codes must be a non-empty tuple of integers")
+    for code in allowed_codes:
+        if not isinstance(code, int) or isinstance(code, bool):
+            raise ValidationError("allowed_codes must be a non-empty tuple of integers")
 
 
 def _printable(text: str) -> str:
     """Replace non-printable characters (controls, bidi marks, ...) with escapes."""
-    return "".join(
-        character if character.isprintable() else character.encode("unicode_escape").decode("ascii")
-        for character in text
-    )
+    characters = []
+    for character in text:
+        if character.isprintable():
+            characters.append(character)
+        else:
+            characters.append(character.encode("unicode_escape").decode("ascii"))
+    return "".join(characters)
 
 
 def _error_detail(stderr: str, return_code: int) -> str:

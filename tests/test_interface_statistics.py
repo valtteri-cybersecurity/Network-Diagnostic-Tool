@@ -8,6 +8,7 @@ import json
 import subprocess
 from dataclasses import replace
 from datetime import datetime, timezone
+from unittest.mock import Mock
 
 import pytest
 
@@ -125,7 +126,7 @@ def install_ip(monkeypatch, outcome):
 
 
 def collect(monkeypatch, outcome, **options):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     install_ip(monkeypatch, outcome)
     request = dict(STATISTICS_ONLY)
     request.update(options)
@@ -173,13 +174,13 @@ def test_the_statistics_form_is_in_the_ip_policy():
     ["ip", "-j", "-s", "link", "delete", "eth0"],
 ])
 def test_other_link_forms_are_rejected_before_resolution(arguments, monkeypatch, subprocess_run):
-    resolved = []
-    monkeypatch.setattr(command_runner, "_resolve_executable", lambda name: resolved.append(name))
+    resolve = Mock()
+    monkeypatch.setattr(command_runner, "_resolve_executable", resolve)
 
     with pytest.raises(ValidationError):
         command_runner.run_command(arguments)
 
-    assert resolved == []
+    resolve.assert_not_called()
     subprocess_run.assert_not_called()
 
 
@@ -563,21 +564,24 @@ def test_other_counters_are_not_collected():
     "", "   ", "not json", "[", "[1,", "{'a': 1}", "[1] extra", "NaN garbage", "\x00", "[}",
 ])
 def test_invalid_json_raises_parsing_error(text):
-    with pytest.raises(ParsingError, match="Invalid JSON in ip link output"):
+    with pytest.raises(ParsingError) as caught:
         parsers.parse_ip_link_statistics_json(text)
+    assert "Invalid JSON in ip link output" in str(caught.value)
 
 
 def test_deeply_nested_json_raises_parsing_error_not_recursion_error():
     text = "[" * 100000 + "]" * 100000
 
-    with pytest.raises(ParsingError, match="Invalid JSON"):
+    with pytest.raises(ParsingError) as caught:
         parsers.parse_ip_link_statistics_json(text)
+    assert "Invalid JSON" in str(caught.value)
 
 
 @pytest.mark.parametrize("text", ["{}", '{"ifindex": 1}', "1", '"text"', "null", "true", "1.5"])
 def test_top_level_that_is_not_a_list_raises_parsing_error(text):
-    with pytest.raises(ParsingError, match="Unexpected JSON structure in ip link output"):
+    with pytest.raises(ParsingError) as caught:
         parsers.parse_ip_link_statistics_json(text)
+    assert "Unexpected JSON structure in ip link output" in str(caught.value)
 
 
 def test_parsing_error_message_does_not_contain_the_output():
@@ -590,10 +594,12 @@ def test_parsing_error_message_does_not_contain_the_output():
 
 
 def test_the_address_parser_keeps_its_own_message():
-    with pytest.raises(ParsingError, match="Invalid JSON in ip address output"):
+    with pytest.raises(ParsingError) as caught:
         parsers.parse_ip_address_json("not json")
-    with pytest.raises(ParsingError, match="Unexpected JSON structure in ip address output"):
+    assert "Invalid JSON in ip address output" in str(caught.value)
+    with pytest.raises(ParsingError) as caught:
         parsers.parse_ip_address_json("{}")
+    assert "Unexpected JSON structure in ip address output" in str(caught.value)
 
 
 @pytest.mark.parametrize("entry", [
@@ -606,7 +612,10 @@ def test_invalid_entries_are_rejected_and_counted(entry):
     report = parse([entry, link(9, "good")])
 
     assert report.rejected_interface_count == 1
-    assert [item.interface_name for item in report.interfaces] == ["good"]
+    interface_names = []
+    for item in report.interfaces:
+        interface_names.append(item.interface_name)
+    assert interface_names == ["good"]
 
 
 @pytest.mark.parametrize("index", [True, False, 0, -1, 2**31, 2**63, "1", 1.0, 1.5, None, [1], {"a": 1}])
@@ -641,7 +650,10 @@ def test_valid_interface_names_are_accepted(name):
 def test_duplicate_interface_index_rejects_the_later_entry():
     report = parse([link(1, "lo", mtu=65536), link(1, "eth0", mtu=1500), link(2, "eth1")])
 
-    assert [item.interface_name for item in report.interfaces] == ["lo", "eth1"]
+    interface_names = []
+    for item in report.interfaces:
+        interface_names.append(item.interface_name)
+    assert interface_names == ["lo", "eth1"]
     assert report.interfaces[0].mtu == 65536
     assert report.rejected_interface_count == 1
 
@@ -788,7 +800,7 @@ def test_runner_rejects_an_untrusted_executable_location(monkeypatch):
 
 
 def test_default_request_does_not_collect_statistics(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     calls = install_ip(monkeypatch, REALISTIC_OUTPUT)
     request = dict(STATISTICS_ONLY)
     request["include_interface_statistics"] = False
@@ -802,7 +814,7 @@ def test_default_request_does_not_collect_statistics(monkeypatch):
 
 
 def test_the_include_flag_defaults_to_false(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     calls = install_ip(monkeypatch, REALISTIC_OUTPUT)
     request = dict(STATISTICS_ONLY)
     del request["include_interface_statistics"]
@@ -824,7 +836,7 @@ def test_the_include_flag_must_be_a_bool(flag, monkeypatch):
 
 
 def test_unsupported_platform_does_not_run_ip(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: False)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=False))
     calls = install_ip(monkeypatch, "[]")
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot(**STATISTICS_ONLY)
@@ -835,7 +847,7 @@ def test_unsupported_platform_does_not_run_ip(monkeypatch):
 
 
 def test_the_snapshot_runs_the_fixed_command(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     calls = install_ip(monkeypatch, "[]")
 
     diagnostic_service.collect_diagnostic_snapshot(**STATISTICS_ONLY)
@@ -967,7 +979,10 @@ def test_hostile_names_are_rejected_and_the_rest_survives(monkeypatch):
 
     assert result.status is S.PARTIAL
     assert result.value.rejected_interface_count == 4
-    assert [item.interface_name for item in result.value.interfaces] == ["eth0"]
+    interface_names = []
+    for item in result.value.interfaces:
+        interface_names.append(item.interface_name)
+    assert interface_names == ["eth0"]
 
 
 # --- Snapshot: errors ----------------------------------------------------------------
@@ -997,7 +1012,7 @@ def test_error_text_never_reaches_the_snapshot(monkeypatch):
 
 
 def test_programming_errors_are_not_caught(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
 
     def broken(arguments, **options):
         raise KeyError("bug")
@@ -1012,7 +1027,7 @@ def test_programming_errors_are_not_caught(monkeypatch):
 
 
 def test_statistics_are_collected_after_dns_configuration_and_before_pings(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     order = []
 
     def label(name, value):
@@ -1069,7 +1084,7 @@ def install_clock(monkeypatch, command_cost):
     monkeypatch.setattr(command_runner, "_remaining_seconds", remaining)
     monkeypatch.setattr(command_runner, "_run_bounded", run)
     monkeypatch.setattr(diagnostic_service, "_monotonic", clock.monotonic)
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     return clock, started
 
 
@@ -1337,7 +1352,7 @@ def test_partial_issue_with_another_code_than_parsing_failed_is_rejected():
 
 
 def test_snapshot_without_interface_statistics_is_valid(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     snapshot = diagnostic_service.collect_diagnostic_snapshot(
         **dict(STATISTICS_ONLY, include_interface_statistics=False),
     )
@@ -1359,7 +1374,7 @@ def test_snapshot_rejects_a_statistics_section_with_the_wrong_operation(monkeypa
 
 
 def collect_legacy(monkeypatch, legacy):
-    monkeypatch.setattr(diagnostic_service, "get_interface_statistics", lambda **options: legacy)
+    monkeypatch.setattr(diagnostic_service, "get_interface_statistics", Mock(return_value=legacy))
     return diagnostic_service.collect_diagnostic_snapshot(
         ping_targets=(), address_hostnames=(), include_routing=False, include_interfaces=False,
         include_listening_sockets=False, include_dns_query=False, include_dns_latency=False,
@@ -1540,7 +1555,7 @@ def test_v2_statistics_is_null_when_the_snapshot_has_none(monkeypatch):
 
 
 def test_v2_not_requested_section_is_exported_without_a_value(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     snapshot = diagnostic_service.collect_diagnostic_snapshot(
         **dict(STATISTICS_ONLY, include_interface_statistics=False),
     )
@@ -1549,7 +1564,10 @@ def test_v2_not_requested_section_is_exported_without_a_value(monkeypatch):
 
     assert result["status"] == "not_collected"
     assert result["value"] is None
-    assert [item["code"] for item in result["issues"]] == ["not_requested"]
+    codes = []
+    for item in result["issues"]:
+        codes.append(item["code"])
+    assert codes == ["not_requested"]
 
 
 def test_v2_partial_result_is_exported_with_its_issues_and_counts(monkeypatch):
@@ -1558,7 +1576,10 @@ def test_v2_partial_result_is_exported_with_its_issues_and_counts(monkeypatch):
     result = snapshot_to_dict(collect(monkeypatch, text), schema_version=2)["interface_statistics"]
 
     assert result["status"] == "partial"
-    assert sorted(item["field"] for item in result["issues"]) == ["fields", "interfaces"]
+    fields = []
+    for item in result["issues"]:
+        fields.append(item["field"])
+    assert sorted(fields) == ["fields", "interfaces"]
     assert result["value"]["rejected_interface_count"] == 1
     assert result["value"]["interfaces"][0]["invalid_field_count"] == 1
 
@@ -1568,7 +1589,10 @@ def test_v2_failed_result_has_no_value_and_a_controlled_issue(monkeypatch):
 
     assert result["status"] == "failed"
     assert result["value"] is None
-    assert [item["code"] for item in result["issues"]] == ["parsing_failed"]
+    codes = []
+    for item in result["issues"]:
+        codes.append(item["code"])
+    assert codes == ["parsing_failed"]
 
 
 def test_v2_export_is_strict_json_and_round_trips(monkeypatch):
@@ -1645,7 +1669,10 @@ def test_hostile_names_never_reach_the_export(monkeypatch):
     assert "evil" not in exported
     assert "../" not in exported
     assert snapshot.interface_statistics.status is S.PARTIAL
-    assert [item.interface_name for item in snapshot.interface_statistics.value.interfaces] == ["eth0"]
+    interface_names = []
+    for item in snapshot.interface_statistics.value.interfaces:
+        interface_names.append(item.interface_name)
+    assert interface_names == ["eth0"]
 
 
 def test_unknown_schema_version_is_still_rejected(monkeypatch):
@@ -1672,8 +1699,9 @@ def test_export_refuses_an_invalid_counter_in_a_hand_built_value(counter):
 def test_an_integer_with_more_than_4300_digits_raises_parsing_error():
     text = '[{"ifindex": 1, "ifname": "eth0", "mtu": ' + "9" * 5000 + "}]"
 
-    with pytest.raises(ParsingError, match="Invalid JSON"):
+    with pytest.raises(ParsingError) as caught:
         parsers.parse_ip_link_statistics_json(text)
+    assert "Invalid JSON" in str(caught.value)
 
 
 @pytest.mark.parametrize("name", ["rx", "tx"])

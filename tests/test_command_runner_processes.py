@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import time
+from unittest.mock import Mock
 
 import pytest
 
@@ -31,9 +32,11 @@ MIB = 1024 * 1024
 
 def run_python(code, *, timeout=10, stdout=MIB, stderr=MIB, total=4 * MIB, env=None):
     """Run a Python snippet through the bounded runner (isolated mode, no site files)."""
+    if env is None:
+        env = ENVIRONMENT
     return command_runner._run_bounded(
         [sys.executable, "-I", "-c", code], executable=sys.executable, timeout=timeout,
-        env=ENVIRONMENT if env is None else env, max_stdout_bytes=stdout, max_stderr_bytes=stderr,
+        env=env, max_stdout_bytes=stdout, max_stderr_bytes=stderr,
         max_total_bytes=total,
     )
 
@@ -150,7 +153,10 @@ def test_child_sees_closed_stdin_root_directory_own_session_and_exact_environmen
     assert seen["cwd"] == "/"
     assert seen["sid"] is True
     assert seen["pgid"] is True
-    assert seen["environ"] == sorted(f"{key}={value}" for key, value in environment.items())
+    expected_environment = []
+    for key, value in environment.items():
+        expected_environment.append(f"{key}={value}")
+    assert seen["environ"] == sorted(expected_environment)
 
 
 def test_run_command_gives_the_child_only_the_allowlisted_environment(monkeypatch):
@@ -164,9 +170,10 @@ def test_run_command_gives_the_child_only_the_allowlisted_environment(monkeypatc
     code = "import sys; sys.stdout.write(open('/proc/self/environ').read().replace(chr(0), chr(10)))"
     result = run_command_with_python(monkeypatch, code)
 
-    assert sorted(result.stdout.split()) == sorted(
-        f"{key}={value}" for key, value in command_runner.command_environment().items()
-    )
+    expected_environment = []
+    for key, value in command_runner.command_environment().items():
+        expected_environment.append(f"{key}={value}")
+    assert sorted(result.stdout.split()) == sorted(expected_environment)
 
 
 def run_command_with_python(monkeypatch, code, **options):
@@ -175,7 +182,7 @@ def run_command_with_python(monkeypatch, code, **options):
         max_timeout=15, max_stdout_bytes=64 * 1024, argument_forms=(("-I", "-c", code),),
     )
     monkeypatch.setitem(command_runner.COMMAND_POLICIES, "python-test", policy)
-    monkeypatch.setattr(command_runner, "_resolve_executable", lambda name: sys.executable)
+    monkeypatch.setattr(command_runner, "_resolve_executable", Mock(return_value=sys.executable))
     return command_runner.run_command(["python-test", "-I", "-c", code], **options)
 
 
@@ -187,7 +194,12 @@ def test_sigpipe_is_restored_to_the_default_disposition_in_the_child():
         max_stdout_bytes=MIB, max_stderr_bytes=MIB, max_total_bytes=4 * MIB,
     )
 
-    ignored = next(line for line in result.stdout.splitlines() if line.startswith("SigIgn:"))
+    ignored = None
+    for line in result.stdout.splitlines():
+        if line.startswith("SigIgn:"):
+            ignored = line
+            break
+    assert ignored is not None
     assert not int(ignored.split()[1], 16) & (1 << (signal.SIGPIPE - 1))
 
 
@@ -270,8 +282,8 @@ def test_full_pipes_do_not_deadlock_when_one_stream_is_written_before_the_other(
     result = run_python(code, stdout=2 * MIB, stderr=2 * MIB, total=4 * MIB, timeout=10)
 
     assert time.monotonic() - started < 8
-    assert len(result.stdout if second == 1 else result.stderr) == MIB
-    assert len(result.stderr if second == 1 else result.stdout) == MIB
+    assert len(result.stdout) == MIB
+    assert len(result.stderr) == MIB
 
 
 # --- timeouts and descendants ----------------------------------------------
@@ -329,7 +341,9 @@ def test_open_pipe_after_exit_reports_incomplete_output_and_stops_descendant(
     held_stream, return_code, recorded_processes,
 ):
     grandchild = "import time; time.sleep(8)"
-    closed_stream = "stderr" if held_stream == "stdout" else "stdout"
+    closed_stream = "stdout"
+    if held_stream == "stdout":
+        closed_stream = "stderr"
     code = (
         "import subprocess, sys\n"
         f"child = subprocess.Popen([sys.executable, '-I', '-c', {grandchild!r}], "
@@ -416,7 +430,7 @@ def after_permission_error():
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd")
 @pytest.mark.parametrize("scenario", [
     after_success, after_timeout, after_limit, after_missing_executable, after_permission_error,
-], ids=lambda function: function.__name__)
+], ids=["after_success", "after_timeout", "after_limit", "after_missing_executable", "after_permission_error"])
 def test_no_file_descriptor_leaks_on_any_path(scenario):
     scenario()  # warm-up: lazily opened descriptors must not count as leaks
     before = open_descriptors()
@@ -469,11 +483,11 @@ def test_run_command_maps_real_start_errors(monkeypatch):
         max_timeout=10, max_stdout_bytes=1024, argument_forms=((),),
     )
     monkeypatch.setitem(command_runner.COMMAND_POLICIES, "missing-test", policy)
-    monkeypatch.setattr(command_runner, "_resolve_executable", lambda name: "/nonexistent/missing")
+    monkeypatch.setattr(command_runner, "_resolve_executable", Mock(return_value="/nonexistent/missing"))
     with pytest.raises(CommandNotFoundError):
         command_runner.run_command(["missing-test"])
 
-    monkeypatch.setattr(command_runner, "_resolve_executable", lambda name: "/tmp")
+    monkeypatch.setattr(command_runner, "_resolve_executable", Mock(return_value="/tmp"))
     with pytest.raises(CommandPermissionError) as caught:
         command_runner.run_command(["missing-test"])
 
@@ -501,8 +515,9 @@ def test_failure_to_create_the_selector_still_stops_the_process_and_closes_the_p
     monkeypatch.setattr(command_runner.selectors, "DefaultSelector", broken_selector)
     before = open_descriptors()
 
-    with pytest.raises(OSError, match="no selector available"):
+    with pytest.raises(OSError) as caught:
         run_python("import time; time.sleep(30)")
+    assert "no selector available" in str(caught.value)
 
     process = recorded_processes[0]
     assert process.poll() is not None

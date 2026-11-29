@@ -106,6 +106,9 @@ class FakeClock:
     def advance(self, seconds):
         self.now += seconds
 
+    def remaining(self, deadline):
+        return deadline - self.now
+
 
 def command_label(arguments):
     """Short name of a command form, used to script costs and outputs."""
@@ -191,8 +194,8 @@ class Stack:
         self.wall_ticks = 0
         self.system_info_cost = 0.0
         self.system_info = Mock(side_effect=self.read_system_info)
-        monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
-        monkeypatch.setattr(diagnostic_service, "_new_snapshot_id", lambda: SNAPSHOT_ID)
+        monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
+        monkeypatch.setattr(diagnostic_service, "_new_snapshot_id", Mock(return_value=SNAPSHOT_ID))
         monkeypatch.setattr(diagnostic_service, "_utc_now", self.utc_now)
         monkeypatch.setattr(diagnostic_service, "_monotonic", self.clock.monotonic)
         monkeypatch.setattr(diagnostic_service, "get_system_info", self.system_info)
@@ -388,7 +391,7 @@ def test_budget_that_runs_out_during_resolution_starts_no_process(monkeypatch, s
         return "/usr/bin/hostname"
 
     monkeypatch.setattr(command_runner, "_resolve_executable", slow_resolve)
-    monkeypatch.setattr(command_runner, "_remaining_seconds", lambda value: value - clock.now)
+    monkeypatch.setattr(command_runner, "_remaining_seconds", clock.remaining)
 
     with pytest.raises(TimeBudgetExhaustedError):
         command_runner.run_command(["hostname"], deadline=deadline)
@@ -405,7 +408,7 @@ def test_resolution_time_shortens_the_timeout_that_is_left(monkeypatch, seams):
         return "/usr/bin/hostname"
 
     monkeypatch.setattr(command_runner, "_resolve_executable", slow_resolve)
-    monkeypatch.setattr(command_runner, "_remaining_seconds", lambda value: value - clock.now)
+    monkeypatch.setattr(command_runner, "_remaining_seconds", clock.remaining)
 
     command_runner.run_command(["hostname"], deadline=deadline)
 
@@ -520,8 +523,9 @@ def test_any_finite_number_is_a_valid_deadline(deadline, seams):
     Fraction(1, 2), 1 + 0j, object(), 10**400, -(10**400),
 ])
 def test_invalid_deadline_raises_before_resolution_and_start(deadline, seams):
-    with pytest.raises(ValidationError, match="deadline"):
+    with pytest.raises(ValidationError) as caught:
         command_runner.run_command(["hostname"], deadline=deadline)
+    assert "deadline" in str(caught.value)
 
     seams.resolve.assert_not_called()
     seams.remaining.assert_not_called()
@@ -542,8 +546,9 @@ def test_a_near_zero_positive_remaining_time_still_starts_the_command_with_that_
 
 
 def test_a_huge_integer_deadline_is_a_validation_error_not_an_overflow_error(seams):
-    with pytest.raises(ValidationError, match="deadline"):
+    with pytest.raises(ValidationError) as caught:
         command_runner.run_command(["hostname"], deadline=10**400)
+    assert "deadline" in str(caught.value)
 
 
 def test_ping_with_a_huge_integer_deadline_returns_a_failed_result(seams):
@@ -591,8 +596,9 @@ def test_a_deadline_does_not_bypass_timeout_validation(timeout, seams):
 
 
 def test_a_deadline_does_not_raise_the_per_command_maximum_timeout(seams):
-    with pytest.raises(ValidationError, match="at most 10"):
+    with pytest.raises(ValidationError) as caught:
         command_runner.run_command(["hostname"], timeout=11, deadline=10**9)
+    assert "at most 10" in str(caught.value)
 
     seams.run.assert_not_called()
 
@@ -695,33 +701,96 @@ def recorder(monkeypatch):
     return CommandRecorder(monkeypatch)
 
 
+def call_nmcli_status(deadline):
+    network.nmcli_status(deadline=deadline)
+
+
+def call_get_listening_sockets(deadline):
+    network.get_listening_sockets(deadline=deadline)
+
+
+def call_get_ip_route(deadline):
+    network.get_ip_route(deadline=deadline)
+
+
+def call_get_hostname(deadline):
+    network.get_hostname(deadline=deadline)
+
+
+def call_get_ip(deadline):
+    network.get_ip(["default dev eth0"], deadline=deadline)
+
+
+def call_get_gateway(deadline):
+    network.get_gateway(deadline=deadline)
+
+
+def call_ping_localhost(deadline):
+    ping.ping_localhost(deadline=deadline)
+
+
+def call_ping_gateway(deadline):
+    ping.ping_gateway(deadline=deadline)
+
+
+def call_ping_internet(deadline):
+    ping.ping_internet(deadline=deadline)
+
+
+def call_ping_internet_dns(deadline):
+    ping.ping_internet_dns(deadline=deadline)
+
+
+def call_dns_run(deadline):
+    dns.dns_run("example.com", deadline=deadline)
+
+
+def call_dns_query(deadline):
+    dns.dns_query("example.com", deadline=deadline)
+
+
+def call_dns_latency(deadline):
+    dns.dns_latency("example.com", deadline=deadline)
+
+
+def call_lookup_address_family(deadline):
+    dns.lookup_address_family("example.com", 4, deadline=deadline)
+
+
+def call_lookup_addresses(deadline):
+    dns.lookup_addresses("example.com", deadline=deadline)
+
+
 CORE_CALLS = [
-    ("nmcli_status", lambda deadline: network.nmcli_status(deadline=deadline), 1),
-    ("get_listening_sockets", lambda deadline: network.get_listening_sockets(deadline=deadline), 1),
-    ("get_ip_route", lambda deadline: network.get_ip_route(deadline=deadline), 1),
-    ("get_hostname", lambda deadline: network.get_hostname(deadline=deadline), 1),
-    ("get_ip", lambda deadline: network.get_ip(["default dev eth0"], deadline=deadline), 1),
-    ("get_gateway", lambda deadline: network.get_gateway(deadline=deadline), 1),
-    ("ping_localhost", lambda deadline: ping.ping_localhost(deadline=deadline), 1),
-    ("ping_gateway", lambda deadline: ping.ping_gateway(deadline=deadline), 2),
-    ("ping_internet", lambda deadline: ping.ping_internet(deadline=deadline), 1),
-    ("ping_internet_dns", lambda deadline: ping.ping_internet_dns(deadline=deadline), 1),
-    ("dns_run", lambda deadline: dns.dns_run("example.com", deadline=deadline), 1),
-    ("dns_query", lambda deadline: dns.dns_query("example.com", deadline=deadline), 1),
-    ("dns_latency", lambda deadline: dns.dns_latency("example.com", deadline=deadline), 1),
-    ("lookup_address_family", lambda deadline: dns.lookup_address_family("example.com", 4, deadline=deadline), 1),
-    ("lookup_addresses", lambda deadline: dns.lookup_addresses("example.com", deadline=deadline), 2),
+    ("nmcli_status", call_nmcli_status, 1),
+    ("get_listening_sockets", call_get_listening_sockets, 1),
+    ("get_ip_route", call_get_ip_route, 1),
+    ("get_hostname", call_get_hostname, 1),
+    ("get_ip", call_get_ip, 1),
+    ("get_gateway", call_get_gateway, 1),
+    ("ping_localhost", call_ping_localhost, 1),
+    ("ping_gateway", call_ping_gateway, 2),
+    ("ping_internet", call_ping_internet, 1),
+    ("ping_internet_dns", call_ping_internet_dns, 1),
+    ("dns_run", call_dns_run, 1),
+    ("dns_query", call_dns_query, 1),
+    ("dns_latency", call_dns_latency, 1),
+    ("lookup_address_family", call_lookup_address_family, 1),
+    ("lookup_addresses", call_lookup_addresses, 2),
 ]
+CORE_CALL_IDS = []
+for core_call in CORE_CALLS:
+    CORE_CALL_IDS.append(core_call[0])
 
 
-@pytest.mark.parametrize("name, call, command_count", CORE_CALLS, ids=[item[0] for item in CORE_CALLS])
+@pytest.mark.parametrize("name, call, command_count", CORE_CALLS, ids=CORE_CALL_IDS)
 def test_every_command_of_a_core_function_receives_the_deadline(name, call, command_count, recorder):
     call(4242.5)
 
     assert recorder.deadlines() == [4242.5] * command_count
 
 
-@pytest.mark.parametrize("name, call, command_count", CORE_CALLS, ids=[item[0] for item in CORE_CALLS])
+@pytest.mark.parametrize("name, call, command_count", CORE_CALLS, ids=CORE_CALL_IDS)
 def test_core_functions_pass_no_deadline_by_default(name, call, command_count, recorder):
     call(None)
 
@@ -783,13 +852,17 @@ def test_ping_target_keeps_the_technical_timeout_code(recorder):
 
 
 def test_ping_target_without_a_deadline_calls_the_ping_without_arguments(monkeypatch):
-    seen = []
-    monkeypatch.setattr(ping, "ping_localhost", lambda *args, **kwargs: seen.append((args, kwargs)) or Mock())
-    monkeypatch.setattr(ping, "parse_ping_statistics", lambda stdout, target: PingResult(target=target))
+    ping_localhost = Mock(return_value=Mock())
+    monkeypatch.setattr(ping, "ping_localhost", ping_localhost)
+    monkeypatch.setattr(ping, "parse_ping_statistics", parse_without_measurements)
 
     ping.ping_target("localhost")
 
-    assert seen == [((), {})]
+    ping_localhost.assert_called_once_with()
+
+
+def parse_without_measurements(stdout, target):
+    return PingResult(target=target)
 
 
 def test_run_ping_diagnostic_of_a_skipped_ping_has_no_analysis(recorder):
@@ -809,7 +882,10 @@ def test_gateway_ping_skips_when_the_route_lookup_runs_out_of_budget(recorder):
     result = ping.ping_target("gateway", deadline=10.0)
 
     assert result.execution_status is ExecutionStatus.SKIPPED
-    assert [arguments[0] for arguments, options in recorder.calls] == ["ip"]
+    values = []
+    for arguments, options in recorder.calls:
+        values.append(arguments[0])
+    assert values == ["ip"]
 
 
 # --- DNS -----------------------------------------------------------------------------
@@ -926,7 +1002,10 @@ def test_lookup_addresses_still_validates_the_host_before_any_command(recorder):
 def test_dns_latency_runs_dig_once_with_the_deadline(recorder):
     dns.dns_latency("example.com", deadline=77.0)
 
-    assert [arguments[0] for arguments, options in recorder.calls] == ["dig"]
+    values = []
+    for arguments, options in recorder.calls:
+        values.append(arguments[0])
+    assert values == ["dig"]
     assert recorder.deadlines() == [77.0]
 
 
@@ -1145,7 +1224,7 @@ def test_ipv4_completes_and_ipv6_is_interrupted_as_a_partial_result(stack):
 @pytest.fixture
 def runner_without_time(monkeypatch, stack):
     """The service clock has time left, but every command finds the budget used up."""
-    monkeypatch.setattr(command_runner, "_remaining_seconds", lambda deadline: 0.0)
+    monkeypatch.setattr(command_runner, "_remaining_seconds", Mock(return_value=0.0))
     return stack
 
 
@@ -1416,11 +1495,13 @@ def test_routing_snapshot_service_function_records_budget_codes(monkeypatch):
     assert result.routes is None
 
 
+def route_command_result(arguments, **options):
+    return CommandResult(list(arguments), fixture_text("network", "ip_route.txt"), "", 0, 0.0)
+
+
 @pytest.mark.parametrize("error", [TimeBudgetExhaustedError("x"), TimeBudgetTimeoutError("x")])
 def test_a_budget_error_in_the_address_part_keeps_the_gateway_and_interface(error, monkeypatch):
-    commands = Mock(side_effect=lambda arguments, **options: CommandResult(
-        list(arguments), fixture_text("network", "ip_route.txt"), "", 0, 0.0,
-    ))
+    commands = Mock(side_effect=route_command_result)
     monkeypatch.setattr(network, "run_command", commands)
     monkeypatch.setattr(network, "get_ip", Mock(side_effect=error))
 
@@ -1433,9 +1514,7 @@ def test_a_budget_error_in_the_address_part_keeps_the_gateway_and_interface(erro
 
 
 def test_routing_snapshot_service_function_passes_the_deadline_to_every_command(monkeypatch):
-    commands = Mock(side_effect=lambda arguments, **options: CommandResult(
-        list(arguments), fixture_text("network", "ip_route.txt"), "", 0, 0.0,
-    ))
+    commands = Mock(side_effect=route_command_result)
     monkeypatch.setattr(network, "run_command", commands)
 
     diagnostic_service.get_routing_snapshot(deadline=5.0)
@@ -1446,9 +1525,7 @@ def test_routing_snapshot_service_function_passes_the_deadline_to_every_command(
 
 
 def test_routing_snapshot_service_function_without_a_deadline_is_unchanged(monkeypatch):
-    commands = Mock(side_effect=lambda arguments, **options: CommandResult(
-        list(arguments), fixture_text("network", "ip_route.txt"), "", 0, 0.0,
-    ))
+    commands = Mock(side_effect=route_command_result)
     monkeypatch.setattr(network, "run_command", commands)
 
     diagnostic_service.get_routing_snapshot()
@@ -1470,18 +1547,25 @@ def test_service_functions_take_the_deadline_as_a_keyword_only_argument():
         assert parameter.default is None
 
 
+def interface_or_socket_command_result(arguments, **options):
+    if arguments[0] == "nmcli":
+        output = fixture_text("network", "nmcli_devices.txt")
+    else:
+        output = fixture_text("network", "ss_sockets.txt")
+    return CommandResult(list(arguments), output, "", 0, 0.0)
+
+
 def test_service_functions_pass_the_deadline_to_the_commands(monkeypatch):
-    commands = Mock(side_effect=lambda arguments, **options: CommandResult(
-        list(arguments),
-        fixture_text("network", "nmcli_devices.txt") if arguments[0] == "nmcli" else fixture_text("network", "ss_sockets.txt"),
-        "", 0, 0.0,
-    ))
+    commands = Mock(side_effect=interface_or_socket_command_result)
     monkeypatch.setattr(network, "run_command", commands)
 
     diagnostic_service.get_network_interfaces(deadline=9.5)
     diagnostic_service.get_listening_ports(deadline=9.5)
 
-    assert [call.kwargs["deadline"] for call in commands.call_args_list] == [9.5, 9.5]
+    deadlines = []
+    for call in commands.call_args_list:
+        deadlines.append(call.kwargs["deadline"])
+    assert deadlines == [9.5, 9.5]
 
 
 def test_run_ping_diagnostic_service_function_skips_when_the_budget_is_used_up(recorder):
@@ -1540,7 +1624,7 @@ class Operations:
         for name, (owner, attribute) in targets.items():
             monkeypatch.setattr(owner, attribute, self.recorder(name))
         self.clock_calls = 0
-        monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+        monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
         monkeypatch.setattr(diagnostic_service, "_monotonic", self.monotonic)
 
     def recorder(self, name):
@@ -1617,7 +1701,9 @@ def test_the_deadline_is_the_start_reading_plus_the_budget_computed_once(monkeyp
 
 def test_the_budget_does_not_change_which_operations_run_when_time_is_plentiful(operations):
     diagnostic_service.collect_diagnostic_snapshot(time_budget=600)
-    with_budget = [(name, args) for name, args, kwargs in operations.calls]
+    with_budget = []
+    for name, args, kwargs in operations.calls:
+        with_budget.append((name, args))
 
     assert with_budget == DEFAULT_OPERATION_CALLS
 

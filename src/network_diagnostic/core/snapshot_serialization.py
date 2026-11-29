@@ -171,7 +171,10 @@ def _time(value):
 def _text_list(values):
     if type(values) not in (list, tuple):
         raise ValueError("exported addresses must be a list")
-    return [_str(item, optional=False) for item in values]
+    texts = []
+    for item in values:
+        texts.append(_str(item, optional=False))
+    return texts
 
 
 def _routing(value):
@@ -395,9 +398,15 @@ def _value(result, schema_version):
     if operation_id == "routing":
         return _routing(value)
     if operation_id == "interfaces":
-        return [_interface(item) for item in value]
+        interfaces = []
+        for item in value:
+            interfaces.append(_interface(item))
+        return interfaces
     if operation_id == "listening_sockets":
-        return [_socket(item) for item in value]
+        sockets = []
+        for item in value:
+            sockets.append(_socket(item))
+        return sockets
     if operation_id == "local_addresses":
         return _local_addresses(value)
     if operation_id == "dns_configuration":
@@ -484,6 +493,12 @@ def _result(result, schema_version):
     exported_issues = []
     for code, field in issues:
         exported_issues.append(_issue(code, field))
+    started_at = None
+    if result.started_at is not None:
+        started_at = _time(result.started_at)
+    finished_at = None
+    if result.finished_at is not None:
+        finished_at = _time(result.finished_at)
     return {
         "operation_id": _str(result.operation_id, optional=False),
         "source": _str(result.source, optional=False),
@@ -491,8 +506,8 @@ def _result(result, schema_version):
         "status": _enum(status),
         "value": value,
         "issues": exported_issues,
-        "started_at": None if result.started_at is None else _time(result.started_at),
-        "finished_at": None if result.finished_at is None else _time(result.finished_at),
+        "started_at": started_at,
+        "finished_at": finished_at,
         "duration_seconds": _number(result.duration_seconds),
     }
 
@@ -511,6 +526,12 @@ def snapshot_to_dict(snapshot: DiagnosticSnapshot, schema_version: int = 1) -> d
         raise ValueError("snapshot must be a DiagnosticSnapshot")
     snapshot.validate()
 
+    pings = []
+    for result in snapshot.pings:
+        pings.append(_result(result, schema_version))
+    dns_addresses = []
+    for result in snapshot.dns_addresses:
+        dns_addresses.append(_result(result, schema_version))
     data = {
         "schema_version": schema_version,
         "snapshot_id": _str(snapshot.snapshot_id, optional=False),
@@ -520,10 +541,10 @@ def snapshot_to_dict(snapshot: DiagnosticSnapshot, schema_version: int = 1) -> d
         "routing": _result(snapshot.routing, schema_version),
         "interfaces": _result(snapshot.interfaces, schema_version),
         "listening_sockets": _result(snapshot.listening_sockets, schema_version),
-        "pings": [_result(result, schema_version) for result in snapshot.pings],
+        "pings": pings,
         "dns_query": _result(snapshot.dns_query, schema_version),
         "dns_latency": _result(snapshot.dns_latency, schema_version),
-        "dns_addresses": [_result(result, schema_version) for result in snapshot.dns_addresses],
+        "dns_addresses": dns_addresses,
     }
     if schema_version == 2:
         # The monotonic deadline is internal and never exported.

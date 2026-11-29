@@ -12,7 +12,10 @@ import network_diagnostic
 
 # Source files are read from the installed package, not from the repository.
 PACKAGE_DIR = Path(network_diagnostic.__file__).parent
-FIXTURES = Path(__file__).parent / "fixtures"
+TESTS_DIR = Path(__file__).parent
+FIXTURES = TESTS_DIR / "fixtures"
+# Present in a repository checkout; a copy of the tests outside it has no scripts.
+SCRIPTS_DIR = TESTS_DIR.parent / ".github" / "scripts"
 
 CORE = "network_diagnostic.core"
 SERVICE = "network_diagnostic.diagnostic_service"
@@ -21,7 +24,9 @@ ENGINE_NAMES = [
     "models", "exceptions", "validation", "parsers", "command_runner", "network", "analysis",
     "dns", "ping", "snapshot_serialization", "system_info",
 ]
-ENGINE_MODULES = [f"{CORE}.{name}" for name in ENGINE_NAMES]
+ENGINE_MODULES = []
+for engine_name in ENGINE_NAMES:
+    ENGINE_MODULES.append(f"{CORE}.{engine_name}")
 UI_MODULES = [CLI, f"{CLI}.main", f"{CLI}.output", "network_diagnostic.__main__", "PySide6"]
 
 
@@ -43,7 +48,8 @@ def imported_modules(module_name):
     tree = ast.parse(known[module_name].read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            imported.update(alias.name for alias in node.names)
+            for alias in node.names:
+                imported.add(alias.name)
         elif isinstance(node, ast.ImportFrom):
             assert node.level == 0, f"{module_name} uses a relative import"
             for alias in node.names:
@@ -73,7 +79,38 @@ def use_shared_seam(runner_module, seam):
     resolve and start real commands without this.
     """
     runner_module._run_bounded = seam
-    runner_module._resolve_executable = lambda name: f"/usr/bin/{name}"
+    runner_module._resolve_executable = fake_resolve_executable
+
+
+def fake_resolve_executable(name):
+    return f"/usr/bin/{name}"
+
+
+def import_engine_modules():
+    modules = {}
+    for name in ENGINE_NAMES:
+        modules[name] = importlib.import_module(f"{CORE}.{name}")
+    return modules
+
+
+def source_tree(module_name):
+    return ast.parse(package_modules()[module_name].read_text(encoding="utf-8"))
+
+
+def names_in(tree):
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+    return names
+
+
+def attributes_in(tree):
+    attributes = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            attributes.add(node.attr)
+    return attributes
 
 
 def block_ui_modules():
@@ -99,10 +136,13 @@ def test_engine_imports_and_ping_diagnostic_work_without_ui_modules(
 ):
     read_input = Mock(side_effect=AssertionError("Engine must not request input"))
     monkeypatch.setattr("builtins.input", read_input)
-    fixture_name = "total_loss.txt" if scenario == "total_loss" else "success.txt"
+    fixture_name = "success.txt"
+    code = 0
+    if scenario == "total_loss":
+        fixture_name = "total_loss.txt"
+        code = 1
     raw = (FIXTURES / "ping" / fixture_name).read_text(encoding="utf-8")
     subprocess_run.side_effect = None
-    code = 1 if scenario == "total_loss" else 0
     subprocess_run.return_value = subprocess.CompletedProcess([], code, raw, "")
     if scenario == "technical_failure":
         subprocess_run.return_value = subprocess.CompletedProcess([], 2, raw, "permission denied")
@@ -115,7 +155,7 @@ def test_engine_imports_and_ping_diagnostic_work_without_ui_modules(
         block_ui_modules()
         sys.modules[SERVICE] = None
 
-        modules = {name: importlib.import_module(f"{CORE}.{name}") for name in ENGINE_NAMES}
+        modules = import_engine_modules()
         use_shared_seam(modules["command_runner"], subprocess_run)
 
         subprocess_run.assert_not_called()
@@ -142,13 +182,16 @@ def test_engine_imports_and_ping_diagnostic_work_without_ui_modules(
             assert result.latency_analysis is None
             assert result.rtt_range_analysis is None
         else:
-            expected = models.ExecutionStatus.TIMEOUT if scenario == "timeout" else models.ExecutionStatus.FAILED
-            assert result.execution_status is expected
+            if scenario == "timeout":
+                assert result.execution_status is models.ExecutionStatus.TIMEOUT
+                assert result.error == "ping timed out after 10 seconds."
+            else:
+                assert result.execution_status is models.ExecutionStatus.FAILED
+                assert result.error == "ping failed: permission denied"
             assert result.reachable is None
             assert result.packets_received is None
             assert result.latency_analysis is None
             assert result.rtt_range_analysis is None
-            assert result.error == ("ping timed out after 10 seconds." if scenario == "timeout" else "ping failed: permission denied")
         assert sys.modules[f"{CLI}.main"] is None
         assert sys.modules[f"{CLI}.output"] is None
         assert sys.modules[SERVICE] is None
@@ -174,7 +217,7 @@ def test_engine_rejects_invalid_input_without_commands_output_or_ui_modules(
         block_ui_modules()
         sys.modules[SERVICE] = None
 
-        modules = {name: importlib.import_module(f"{CORE}.{name}") for name in ENGINE_NAMES}
+        modules = import_engine_modules()
         use_shared_seam(modules["command_runner"], subprocess_run)
         validation_error = modules["exceptions"].ValidationError
 
@@ -216,7 +259,7 @@ def test_parsers_are_pure_and_independent_of_commands_and_ui(subprocess_run, sys
 
     # json (phase 14C.4) only decodes `ip -j address show` output; it is pure.
     assert imported == {
-        "ipaddress", "json", "math", "re", "typing",
+        "ipaddress", "json", "math", "typing",
         f"{CORE}.exceptions", f"{CORE}.models", f"{CORE}.validation",
     }
     subprocess_run.assert_not_called()
@@ -230,7 +273,7 @@ def test_parsers_are_pure_and_independent_of_commands_and_ui(subprocess_run, sys
 def test_service_layer_depends_only_on_engine_modules():
     imported = imported_modules(SERVICE)
 
-    assert imported <= set(ENGINE_MODULES) | {"typing", "datetime", "re", "sys", "time", "uuid"}
+    assert imported <= set(ENGINE_MODULES) | {"typing", "datetime", "sys", "time", "uuid"}
     for forbidden in (
         CLI, f"{CLI}.main", f"{CLI}.output", "PySide6", "subprocess", "os", f"{CORE}.command_runner",
     ):
@@ -238,13 +281,14 @@ def test_service_layer_depends_only_on_engine_modules():
 
 
 def test_service_layer_does_not_print_prompt_or_run_processes():
-    tree = ast.parse(package_modules()[SERVICE].read_text(encoding="utf-8"))
-    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
-    attributes = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    tree = source_tree(SERVICE)
+    names = names_in(tree)
+    attributes = attributes_in(tree)
 
     assert not {"print", "input", "exec", "eval"} & names
     assert not {"run", "Popen", "system", "check_output"} & attributes
-    assert not any(isinstance(node, ast.Global) for node in ast.walk(tree))
+    for node in ast.walk(tree):
+        assert not isinstance(node, ast.Global)
 
 
 RUNNER = f"{CORE}.command_runner"
@@ -252,11 +296,30 @@ FORBIDDEN_PROCESS_CALLS = {
     "os": {"system", "popen", "execv", "execve", "execvp", "execl", "execlp", "spawnv", "spawnl", "fork", "posix_spawn"},
     "subprocess": {"run", "call", "check_call", "check_output", "getoutput", "getstatusoutput"},
 }
+FORBIDDEN_PROCESS_PATHS = set()
+for process_module, process_functions in FORBIDDEN_PROCESS_CALLS.items():
+    for process_function in process_functions:
+        FORBIDDEN_PROCESS_PATHS.add(f"{process_module}.{process_function}")
 
 
 def calls(module_name):
-    tree = ast.parse(package_modules()[module_name].read_text(encoding="utf-8"))
-    return [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    found = []
+    for node in ast.walk(source_tree(module_name)):
+        if isinstance(node, ast.Call):
+            found.append(node)
+    return found
+
+
+def core_module_names():
+    names = []
+    for module in package_modules():
+        if module.startswith(CORE):
+            names.append(module)
+    return names
+
+
+def is_hardcoded_false(node):
+    return isinstance(node, ast.Constant) and node.value is False
 
 
 def attribute_path(node):
@@ -278,25 +341,28 @@ def test_only_the_command_runner_imports_subprocess():
             assert "subprocess" not in imported, f"{name} imports subprocess"
 
 
-@pytest.mark.parametrize("name", [module for module in package_modules() if module.startswith(CORE)])
+@pytest.mark.parametrize("name", core_module_names())
 def test_core_sources_start_processes_only_through_the_hardened_runner(name):
     for call in calls(name):
-        assert attribute_path(call.func) not in {
-            f"{module}.{function}" for module, functions in FORBIDDEN_PROCESS_CALLS.items() for function in functions
-        }, f"{name} line {call.lineno} starts a process outside the runner"
+        path = attribute_path(call.func)
+        assert path not in FORBIDDEN_PROCESS_PATHS, f"{name} line {call.lineno} starts a process outside the runner"
+        if name != RUNNER:
+            assert not path.endswith("Popen"), f"{name} line {call.lineno} starts a process outside the runner"
         for keyword in call.keywords:
-            assert not (
-                keyword.arg == "shell" and not (isinstance(keyword.value, ast.Constant) and keyword.value.value is False)
-            ), f"{name} line {call.lineno} does not hardcode shell=False"
-    if name != RUNNER:
-        assert not [call for call in calls(name) if attribute_path(call.func).endswith("Popen")]
+            if keyword.arg == "shell":
+                assert is_hardcoded_false(keyword.value), f"{name} line {call.lineno} does not hardcode shell=False"
 
 
 def test_runner_starts_one_process_with_fixed_safe_options():
-    popen_calls = [call for call in calls(RUNNER) if attribute_path(call.func) == "subprocess.Popen"]
+    popen_calls = []
+    for call in calls(RUNNER):
+        if attribute_path(call.func) == "subprocess.Popen":
+            popen_calls.append(call)
 
     assert len(popen_calls) == 1
-    options = {keyword.arg: keyword.value for keyword in popen_calls[0].keywords}
+    options = {}
+    for keyword in popen_calls[0].keywords:
+        options[keyword.arg] = keyword.value
     assert "preexec_fn" not in options
     assert None not in options, "Popen options must not be passed through **kwargs"
     for name, expected in {
@@ -307,18 +373,18 @@ def test_runner_starts_one_process_with_fixed_safe_options():
     assert attribute_path(options["stdout"]) == "subprocess.PIPE"
     assert attribute_path(options["stderr"]) == "subprocess.PIPE"
     assert "env" in options and "executable" in options
-    assert not [call for call in popen_calls[0].args if isinstance(call, ast.Starred)]
+    for argument in popen_calls[0].args:
+        assert not isinstance(argument, ast.Starred)
 
 
 def test_trusted_resolution_is_called_only_from_the_default_resolver():
-    tree = ast.parse(package_modules()[RUNNER].read_text(encoding="utf-8"))
     callers = set()
-    for function in [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]:
-        if any(
-            isinstance(node, ast.Call) and attribute_path(node.func) == "resolve_trusted_executable"
-            for node in ast.walk(function)
-        ):
-            callers.add(function.name)
+    for function in ast.walk(source_tree(RUNNER)):
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        for node in ast.walk(function):
+            if isinstance(node, ast.Call) and attribute_path(node.func) == "resolve_trusted_executable":
+                callers.add(function.name)
 
     assert callers == {"_resolve_executable"}
     for name in package_modules():
@@ -338,20 +404,25 @@ def test_freshly_imported_runner_cannot_start_real_processes_or_signal_groups(su
 
         assert runner._run_bounded is subprocess_run
         assert runner._resolve_executable("ping") == "/usr/bin/ping"
-        with pytest.raises(AssertionError, match="forbidden"):
+        with pytest.raises(AssertionError) as caught:
             runner.run_command(["hostname"])
-        with pytest.raises(AssertionError, match="Real processes are forbidden"):
+        assert "forbidden" in str(caught.value)
+        with pytest.raises(AssertionError) as caught:
             runner.subprocess.Popen(["hostname"])
-        with pytest.raises(AssertionError, match="forbidden"):
+        assert "Real processes are forbidden" in str(caught.value)
+        with pytest.raises(AssertionError) as caught:
             runner.os.killpg(os.getpgrp(), 0)
+        assert "forbidden" in str(caught.value)
         subprocess_run.assert_called_once()
 
 
 def test_runner_never_reads_the_process_environment_or_current_directory():
-    tree = ast.parse(package_modules()[RUNNER].read_text(encoding="utf-8"))
-    attributes = {attribute_path(node) for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    attribute_paths = set()
+    for node in ast.walk(source_tree(RUNNER)):
+        if isinstance(node, ast.Attribute):
+            attribute_paths.add(attribute_path(node))
 
-    assert not {"os.environ", "os.getenv", "os.getcwd", "os.putenv"} & attributes
+    assert not {"os.environ", "os.getenv", "os.getcwd", "os.putenv"} & attribute_paths
 
 
 @pytest.mark.parametrize("name", [CORE] + ENGINE_MODULES)
@@ -371,12 +442,8 @@ def test_cli_uses_service_layer_instead_of_engine_modules():
 
 
 def test_cli_output_does_not_start_processes():
-    forbidden = {
-        f"{module}.{function}"
-        for module, functions in FORBIDDEN_PROCESS_CALLS.items()
-        for function in functions
-    }
-    assert all(attribute_path(call.func) not in forbidden for call in calls(f"{CLI}.output"))
+    for call in calls(f"{CLI}.output"):
+        assert attribute_path(call.func) not in FORBIDDEN_PROCESS_PATHS
 
 
 def test_entry_points_and_package_markers_import_only_the_cli_entry():
@@ -389,7 +456,10 @@ def test_package_has_no_circular_imports():
     known = set(package_modules())
     graph = {}
     for name in known:
-        graph[name] = {module for module in imported_modules(name) if module in known}
+        graph[name] = set()
+        for module in imported_modules(name):
+            if module in known:
+                graph[name].add(module)
 
     # Depth-first search: reaching a module that is still on the path is a cycle.
     finished = set()
@@ -476,19 +546,21 @@ def test_snapshot_models_are_data_only_and_independent_of_execution_and_ui():
 
     # Reuse of the existing validators, without a cycle: neither imports models.
     assert imported == {
-        "dataclasses", "datetime", "enum", "ipaddress", "math", "re", "typing", "uuid",
+        "dataclasses", "datetime", "enum", "ipaddress", "math", "typing", "uuid",
         f"{CORE}.exceptions", f"{CORE}.validation",
     }
-    assert {name for name in imported if name.startswith("network_diagnostic")} == {
-        f"{CORE}.exceptions", f"{CORE}.validation",
-    }
+    package_imports = set()
+    for name in imported:
+        if name.startswith("network_diagnostic"):
+            package_imports.add(name)
+    assert package_imports == {f"{CORE}.exceptions", f"{CORE}.validation"}
     for validator in ("exceptions", "validation"):
         assert f"{CORE}.models" not in imported_modules(f"{CORE}.{validator}")
     for forbidden in ("subprocess", "os", "socket", "http", "urllib", "ssl", "PySide6", CLI):
         assert forbidden not in imported
-    tree = ast.parse(package_modules()[f"{CORE}.models"].read_text(encoding="utf-8"))
-    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
-    attributes = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    tree = source_tree(f"{CORE}.models")
+    names = names_in(tree)
+    attributes = attributes_in(tree)
     assert not {"print", "input", "exec", "eval", "open", "__import__"} & names
     assert not {"run", "Popen", "system", "check_output", "call", "connect"} & attributes
 
@@ -508,16 +580,18 @@ def test_snapshot_serialization_imports_only_models_and_pure_standard_modules():
 
 @pytest.mark.parametrize("module", [SERIALIZATION, SERVICE])
 def test_snapshot_modules_have_no_file_writes_commands_or_remediation(module):
-    tree = ast.parse(package_modules()[module].read_text(encoding="utf-8"))
-    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
-    attributes = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
-    strings = {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    tree = source_tree(module)
+    names = names_in(tree)
+    attributes = attributes_in(tree)
 
     assert not {"print", "input", "exec", "eval", "open", "__import__", "compile"} & names
     assert not {"run", "Popen", "system", "check_output", "write", "write_text", "write_bytes", "run_command"} & attributes
     assert not {"run_command", "subprocess", "os"} & names
     commands = ("sudo", "systemctl", "nmcli", "ifconfig", "resolvectl", "iptables", "dhclient")
-    assert not [text for text in strings if text in commands or text.split(" ")[0] in commands]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            assert node.value not in commands
+            assert node.value.split(" ")[0] not in commands
 
 
 def test_service_pre_validation_does_not_drift_from_the_model_rules():
@@ -528,26 +602,25 @@ def test_service_pre_validation_does_not_drift_from_the_model_rules():
     assert diagnostic_service._ROUTING_FIELDS == models._ROUTING_FIELDS
     assert diagnostic_service._MAX_TARGETS == 4
 
-    # The model keeps the DNS-target regex inline, so find it in the source.
-    tree = ast.parse(package_modules()[f"{CORE}.models"].read_text(encoding="utf-8"))
-    literals = {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
-    assert diagnostic_service._HOST_STRUCTURE.pattern in literals
+    # Both layers share the same bounded structure predicate; semantic host
+    # validation still runs separately before commands.
+    assert diagnostic_service.is_valid_dns_target_structure is models.is_valid_dns_target_structure
 
 
-@pytest.mark.parametrize("hostname", [
-    "example.com", "a", "a" * 254, "a" * 255, "", "-a", "a-", "a b", "a\n", "a/b", "exämple.com", "A.B-c.d",
-    "2001:db8::1", "::", "a_b", "a..b", "+a", "a%eth0", "1.2.3.4", "a:b-c.d",
+@pytest.mark.parametrize("hostname, expected", [
+    ("example.com", True), ("a", True), ("a" * 254, True), ("a" * 255, False), ("", False), ("-a", False),
+    ("a-", True), ("a b", False), ("a\n", False), ("a/b", False), ("exämple.com", False), ("A.B-c.d", True),
+    ("2001:db8::1", True), ("::", True), ("a_b", False), ("a..b", True), ("+a", False), ("a%eth0", False),
+    ("1.2.3.4", True), ("a:b-c.d", True),
 ])
-def test_service_host_structure_matches_the_model_dns_target_rule(hostname):
+def test_service_host_structure_matches_the_model_dns_target_rule(hostname, expected):
     from datetime import datetime, timezone
     from network_diagnostic import diagnostic_service
     from network_diagnostic.core.models import (
         CollectionResult, CollectionStatus, DnsQueryResult, ExecutionStatus,
     )
 
-    service_accepts = (
-        diagnostic_service._HOST_STRUCTURE.fullmatch(hostname) is not None and not hostname.startswith("-")
-    )
+    service_accepts = diagnostic_service.is_valid_dns_target_structure(hostname)
     moment = datetime(2026, 1, 1, tzinfo=timezone.utc)
     value = DnsQueryResult(hostname=hostname, execution_status=ExecutionStatus.COMPLETED)
     try:
@@ -559,4 +632,140 @@ def test_service_host_structure_matches_the_model_dns_target_rule(hostname):
     except ValueError:
         model_accepts = False
 
-    assert service_accepts is model_accepts
+    assert service_accepts is expected
+    assert model_accepts is expected
+
+
+# --- Simple Python coding rules (phase 14C.8) ---------------------------------------
+#
+# Static AST checks. They cannot see code that is built at run time, for example a
+# module name assembled from strings or an attribute fetched with getattr, and they
+# do not look inside the standard library or other dependencies, which may use
+# regular expressions internally.
+
+FORBIDDEN_SYNTAX = (
+    (ast.Lambda, "lambda function"),
+    (ast.IfExp, "ternary operator"),
+    (ast.ListComp, "list comprehension"),
+    (ast.DictComp, "dictionary comprehension"),
+    (ast.SetComp, "set comprehension"),
+    (ast.GeneratorExp, "generator expression"),
+    (ast.NamedExpr, "walrus operator"),
+)
+REGEX_MODULES = ("re", "regex", "sre_compile", "sre_parse", "sre_constants", "_sre")
+REGEX_ASSERTIONS = ("assertRaisesRegex", "assertWarnsRegex", "assertRegex", "assertNotRegex")
+# pytest.raises and pytest.warns treat match= as a regular expression.
+REGEX_MATCH_FUNCTIONS = ("raises", "warns")
+DYNAMIC_IMPORTS = ("__import__", "import_module")
+
+
+def called_name(function):
+    if isinstance(function, ast.Name):
+        return function.id
+    if isinstance(function, ast.Attribute):
+        return function.attr
+    return ""
+
+
+def is_regex_module(name):
+    return name.split(".")[0] in REGEX_MODULES
+
+
+def style_violations(path, allow_dynamic_imports):
+    """Return "path:line: rule" for every forbidden construct in one source file."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    violations = []
+    for node in ast.walk(tree):
+        for node_type, rule in FORBIDDEN_SYNTAX:
+            if isinstance(node, node_type):
+                violations.append(f"{path}:{node.lineno}: {rule}")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if is_regex_module(alias.name):
+                    violations.append(f"{path}:{node.lineno}: regex module import")
+        elif isinstance(node, ast.ImportFrom):
+            if node.module is not None and is_regex_module(node.module):
+                violations.append(f"{path}:{node.lineno}: regex module import")
+        elif isinstance(node, ast.Call):
+            name = called_name(node.func)
+            if name in ("eval", "exec"):
+                violations.append(f"{path}:{node.lineno}: eval or exec")
+            if name in REGEX_ASSERTIONS:
+                violations.append(f"{path}:{node.lineno}: regex assertion")
+            if name in REGEX_MATCH_FUNCTIONS:
+                for keyword in node.keywords:
+                    if keyword.arg == "match":
+                        violations.append(f"{path}:{node.lineno}: regex match argument")
+            if name in DYNAMIC_IMPORTS:
+                if not allow_dynamic_imports:
+                    violations.append(f"{path}:{node.lineno}: dynamic import")
+                for argument in node.args:
+                    if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                        if is_regex_module(argument.value):
+                            violations.append(f"{path}:{node.lineno}: regex module import")
+    return violations
+
+
+def python_files(directory):
+    return sorted(directory.rglob("*.py"))
+
+
+def test_production_code_uses_only_simple_python():
+    violations = []
+    for path in python_files(PACKAGE_DIR):
+        violations.extend(style_violations(path, allow_dynamic_imports=False))
+
+    assert violations == []
+
+
+def test_test_code_and_project_scripts_use_only_simple_python():
+    # The architecture tests re-import package modules on purpose (importlib).
+    paths = python_files(TESTS_DIR) + python_files(SCRIPTS_DIR)
+    violations = []
+    for path in paths:
+        violations.extend(style_violations(path, allow_dynamic_imports=True))
+
+    assert len(paths) > 1
+    assert violations == []
+
+
+def test_style_check_reports_file_line_and_rule(tmp_path):
+    source = tmp_path / "sample.py"
+    source.write_text(
+        "import re\n"
+        "from regex import compile\n"
+        "first = lambda value: value\n"
+        "second = 1 if first else 2\n"
+        "third = [item for item in ()]\n"
+        "fourth = {item: item for item in ()}\n"
+        "fifth = {item for item in ()}\n"
+        "sixth = sum(item for item in ())\n"
+        "if (seventh := 1):\n"
+        "    eval('1')\n"
+        "pytest.raises(ValueError, match='x')\n"
+        "self.assertRegex('a', 'a')\n"
+        "importlib.import_module('re')\n",
+        encoding="utf-8",
+    )
+
+    violations = style_violations(source, allow_dynamic_imports=False)
+
+    for expected in (
+        f"{source}:1: regex module import",
+        f"{source}:2: regex module import",
+        f"{source}:3: lambda function",
+        f"{source}:4: ternary operator",
+        f"{source}:5: list comprehension",
+        f"{source}:6: dictionary comprehension",
+        f"{source}:7: set comprehension",
+        f"{source}:8: generator expression",
+        f"{source}:9: walrus operator",
+        f"{source}:10: eval or exec",
+        f"{source}:11: regex match argument",
+        f"{source}:12: regex assertion",
+        f"{source}:13: dynamic import",
+        f"{source}:13: regex module import",
+    ):
+        assert expected in violations
+    assert len(violations) == 14
+    assert style_violations(source, allow_dynamic_imports=True).count(f"{source}:13: dynamic import") == 0

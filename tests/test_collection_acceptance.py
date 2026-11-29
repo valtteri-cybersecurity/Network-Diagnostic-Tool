@@ -57,8 +57,10 @@ def test_unknown_field_above_the_limit_is_rejected_before_decoding(parse, kind, 
     monkeypatch.setattr(parsers, "json", SimpleNamespace(loads=decoder))
     text = interface_text(nested_text(parsers.MAX_IP_JSON_DEPTH - 1, kind))
 
-    with pytest.raises(ParsingError, match="Invalid JSON.*nesting limit") as caught:
+    with pytest.raises(ParsingError) as caught:
         parse(text)
+    assert str(caught.value).startswith("Invalid JSON in ")
+    assert str(caught.value).endswith(": nesting limit exceeded")
 
     decoder.assert_not_called()
     assert text not in str(caught.value)
@@ -79,8 +81,10 @@ def test_extremely_deep_json_is_a_controlled_parsing_error(parse, kind):
             closings.append("]")
     text = "".join(openings) + "0" + "".join(reversed(closings))
 
-    with pytest.raises(ParsingError, match="Invalid JSON.*nesting limit"):
+    with pytest.raises(ParsingError) as caught:
         parse(text)
+    assert str(caught.value).startswith("Invalid JSON in ")
+    assert str(caught.value).endswith(": nesting limit exceeded")
 
 
 @pytest.mark.parametrize("parse", PARSERS)
@@ -101,8 +105,9 @@ def test_json_string_contents_do_not_count_as_containers(parse, value):
     '[{"future":"unfinished' + "\\", '[{"future":"invalid\\q"}]',
 ])
 def test_invalid_json_and_unfinished_strings_still_raise_parsing_error(parse, text):
-    with pytest.raises(ParsingError, match="Invalid JSON"):
+    with pytest.raises(ParsingError) as caught:
         parse(text)
+    assert "Invalid JSON" in str(caught.value)
 
 
 @pytest.mark.parametrize("parse", PARSERS)
@@ -110,8 +115,9 @@ def test_decoder_recursion_error_remains_a_defensive_fallback(parse, monkeypatch
     decoder = Mock(side_effect=RecursionError("decoder-specific detail"))
     monkeypatch.setattr(parsers, "json", SimpleNamespace(loads=decoder))
 
-    with pytest.raises(ParsingError, match="Invalid JSON") as caught:
+    with pytest.raises(ParsingError) as caught:
         parse("[]")
+    assert "Invalid JSON" in str(caught.value)
 
     assert "decoder-specific detail" not in str(caught.value)
 
@@ -139,17 +145,17 @@ def test_collectors_map_the_shared_depth_limit_to_a_structured_issue(
     result = getattr(snapshot, section)
     assert result.status is CollectionStatus.FAILED
     assert result.value is None
-    assert [issue.code for issue in result.issues] == ["parsing_failed"]
+    assert len(result.issues) == 1
+    assert result.issues[0].code == "parsing_failed"
     assert snapshot_to_dict(snapshot, 2)[section]["issues"][0]["code"] == "parsing_failed"
     assert subprocess_run.call_args.args[0] == arguments
     assert subprocess_run.call_count == 1
 
 
 def test_oversized_resolvectl_index_preserves_resolv_conf_in_the_snapshot(monkeypatch):
-    monkeypatch.setattr(system_info, "read_resolv_conf", lambda: (
-        "nameserver 127.0.0.53\n", "/run/systemd/resolve/stub-resolv.conf",
-    ))
-    monkeypatch.setattr(system_info, "is_systemd_resolved_running", lambda: True)
+    resolv_conf = ("nameserver 127.0.0.53\n", "/run/systemd/resolve/stub-resolv.conf")
+    monkeypatch.setattr(system_info, "read_resolv_conf", Mock(return_value=resolv_conf))
+    monkeypatch.setattr(system_info, "is_systemd_resolved_running", Mock(return_value=True))
     response = CommandResult(["resolvectl", "dns"], "Link " + "9" * 5000 + " (lo): ::1", "", 0, 0.0)
     monkeypatch.setattr(dns, "run_command", Mock(return_value=response))
     snapshot = diagnostic_service.collect_diagnostic_snapshot(
@@ -161,7 +167,8 @@ def test_oversized_resolvectl_index_preserves_resolv_conf_in_the_snapshot(monkey
     result = snapshot.dns_configuration
     assert result.status is CollectionStatus.PARTIAL
     assert result.value.nameservers == ["127.0.0.53"]
-    assert [(issue.field, issue.code) for issue in result.issues] == [("resolver_servers", "parsing_failed")]
+    assert len(result.issues) == 1
+    assert (result.issues[0].field, result.issues[0].code) == ("resolver_servers", "parsing_failed")
     assert snapshot_to_dict(snapshot, 2)["dns_configuration"]["value"]["nameservers"] == ["127.0.0.53"]
 
 
@@ -183,10 +190,11 @@ def test_all_version_one_collectors_share_one_budget_and_export_contract(
     commands = []
     deadlines = []
     mapped = ipaddress.IPv6Address("::ffff:192.0.2.1")
-    monkeypatch.setattr(diagnostic_service, "get_system_info", lambda: SystemInfo(operating_system="Linux"))
-    monkeypatch.setattr(system_info, "read_resolv_conf", lambda: (
+    monkeypatch.setattr(diagnostic_service, "get_system_info", Mock(return_value=SystemInfo(operating_system="Linux")))
+    resolv_conf = (
         "nameserver ::ffff:192.0.2.1\nnameserver fe80::1%lo\nsearch internal.example\n", "/etc/resolv.conf",
-    ))
+    )
+    monkeypatch.setattr(system_info, "read_resolv_conf", Mock(return_value=resolv_conf))
 
     def remaining(deadline):
         deadlines.append(deadline)
@@ -259,11 +267,14 @@ def test_all_version_one_collectors_share_one_budget_and_export_contract(
     json.dumps(v2, allow_nan=False)
     if local_only:
         assert len(commands) == 6
-        assert not any(command[0] in ("ping", "getent", "dig") for command in commands)
+        for command in commands:
+            assert command[0] not in ("ping", "getent", "dig")
     else:
         assert len(commands) == 21
-        assert all(result.status is CollectionStatus.COMPLETED for result in snapshot.pings)
+        for result in snapshot.pings:
+            assert result.status is CollectionStatus.COMPLETED
         assert snapshot.dns_query.status is CollectionStatus.COMPLETED
         assert snapshot.dns_latency.status is CollectionStatus.COMPLETED
-        assert all(result.status is CollectionStatus.COMPLETED for result in snapshot.dns_addresses)
+        for result in snapshot.dns_addresses:
+            assert result.status is CollectionStatus.COMPLETED
         assert snapshot.dns_addresses[0].value.ipv6_addresses == ["2001:db8::1"]

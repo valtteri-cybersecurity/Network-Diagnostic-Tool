@@ -35,7 +35,6 @@ empty target tuples disable the matching operations. The "localhost" and
 """
 
 from datetime import datetime, timezone
-import re
 import sys
 import time
 from typing import Sequence
@@ -54,7 +53,7 @@ from network_diagnostic.core.models import (
     InterfaceStatistics, InterfaceStatisticsReport, TrafficCounters,
     ListeningPortReport, ListeningSocket, NetworkInterface, PingResult, RoutingSnapshot, SystemInfo,
 )
-from network_diagnostic.core.validation import validate_host
+from network_diagnostic.core.validation import is_valid_dns_target_structure, validate_host
 
 
 DEFAULT_DNS_HOSTNAME = "google.com"
@@ -248,7 +247,6 @@ DEFAULT_PING_TARGETS = ("localhost", "gateway", "internet", "google.com")
 _MAX_TARGETS = 4
 _ROUTING_FIELDS = ("hostname", "interface", "ip_address", "gateway", "routes")
 _ROUTING_DEPENDENTS = ("interface", "ip_address", "gateway")
-_HOST_STRUCTURE = re.compile(r"[A-Za-z0-9.:-]{1,254}")
 
 
 def _is_linux() -> bool:
@@ -272,7 +270,7 @@ def _validate_host_argument(hostname) -> None:
     if type(hostname) is not str:
         raise ValidationError("hostname must be a string")
     validate_host(hostname)
-    if _HOST_STRUCTURE.fullmatch(hostname) is None or hostname.startswith("-"):
+    if not is_valid_dns_target_structure(hostname):
         raise ValidationError("hostname has an unsupported structure")
 
 
@@ -491,30 +489,30 @@ def _interpret_dns_addresses(legacy):
 
 
 def _interpret_interfaces(legacy):
-    if type(legacy) is not list or any(type(item) is not NetworkInterface for item in legacy):
+    if type(legacy) is not list:
         return None
-    value = [
-        NetworkInterface(
+    value = []
+    for item in legacy:
+        if type(item) is not NetworkInterface:
+            return None
+        value.append(NetworkInterface(
             device=item.device, interface_type=item.interface_type,
             state=item.state, connection=item.connection,
-        )
-        for item in legacy
-    ]
+        ))
     return CollectionStatus.COMPLETED, value, ()
 
 
 def _interpret_sockets(legacy):
     if type(legacy) is not ListeningPortReport or type(legacy.sockets) is not list:
         return None
-    if any(type(item) is not ListeningSocket for item in legacy.sockets):
-        return None
-    value = [
-        ListeningSocket(
+    value = []
+    for item in legacy.sockets:
+        if type(item) is not ListeningSocket:
+            return None
+        value.append(ListeningSocket(
             protocol=item.protocol, state=item.state, local_address=item.local_address,
             local_port=item.local_port, peer_address=item.peer_address, peer_port=item.peer_port,
-        )
-        for item in legacy.sockets
-    ]
+        ))
     return CollectionStatus.COMPLETED, value, ()
 
 
@@ -665,21 +663,28 @@ def _interpret_interface_statistics(legacy):
 def _interpret_routing(legacy):
     if type(legacy) is not RoutingSnapshot or type(legacy.errors) is not dict:
         return None
-    if any(type(key) is not str or key not in _ROUTING_FIELDS for key in legacy.errors):
-        return None
+    for key in legacy.errors:
+        if type(key) is not str or key not in _ROUTING_FIELDS:
+            return None
     if legacy.routes is not None and type(legacy.routes) is not list:
         return None
 
     if type(legacy.error_codes) is not dict:
         return None
 
+    routes = None
+    if legacy.routes is not None:
+        routes = list(legacy.routes)
     value = RoutingSnapshot(
         hostname=legacy.hostname, interface=legacy.interface, ip_address=legacy.ip_address,
         gateway=legacy.gateway,
-        routes=None if legacy.routes is None else list(legacy.routes),
+        routes=routes,
         errors={},
     )
-    failed_fields = [name for name in _ROUTING_FIELDS if name in legacy.errors]
+    failed_fields = []
+    for name in _ROUTING_FIELDS:
+        if name in legacy.errors:
+            failed_fields.append(name)
     if not failed_fields:
         return CollectionStatus.COMPLETED, value, ()
 
@@ -692,13 +697,18 @@ def _interpret_routing(legacy):
             return None
         issues.append(_issue(code, name))
         codes.append(code)
-    usable = any(getattr(value, name) is not None for name in _ROUTING_FIELDS)
+    usable = False
+    for observation in (value.hostname, value.interface, value.ip_address, value.gateway, value.routes):
+        if observation is not None:
+            usable = True
+            break
     if not usable:
         return _failure_status(codes), None, tuple(issues)
 
     # Without the routing table the dependent fields were not attempted.
     if "routes" in legacy.errors:
-        issues.extend(_issue("dependency_unavailable", name) for name in _ROUTING_DEPENDENTS)
+        for name in _ROUTING_DEPENDENTS:
+            issues.append(_issue("dependency_unavailable", name))
     return CollectionStatus.PARTIAL, value, tuple(issues)
 
 
@@ -709,14 +719,30 @@ def _unperformed(operation_id, kind, target, status, code) -> CollectionResult:
     )
 
 
-def _attempt(operation_id, kind, target, call, interpret) -> CollectionResult:
+def _build_result(operation_id, kind, target, timing, status, value, issues) -> CollectionResult:
+    if status is CollectionStatus.NOT_COLLECTED:
+        # The time budget ran out before the measurement started, so no
+        # observation exists. A not-collected result has no timing, even
+        # when a preparatory command ran (for example the route read of
+        # the gateway ping).
+        return CollectionResult(
+            operation_id=operation_id, source=COLLECTION_SOURCES[kind], target=target,
+            status=status, value=value, issues=issues,
+        )
+    return CollectionResult(
+        operation_id=operation_id, source=COLLECTION_SOURCES[kind], target=target,
+        status=status, value=value, issues=issues, **timing,
+    )
+
+
+def _attempt(operation_id, kind, target, function, interpret, arguments, deadline) -> CollectionResult:
     """Run one operation with timing and map only the expected exceptions."""
     started_at = _utc_now()
     start = _monotonic()
     legacy = None
     failure = None
     try:
-        legacy = call()
+        legacy = _call_with_deadline(function, arguments, deadline)
     except _PART_ERRORS as error:
         code = diagnostic_error_code(error)
         failure = (_failure_status((code,)), code)
@@ -724,41 +750,33 @@ def _attempt(operation_id, kind, target, call, interpret) -> CollectionResult:
     finished_at = _utc_now()
     timing = {"started_at": started_at, "finished_at": finished_at, "duration_seconds": end - start}
 
-    def build(status, value, issues):
-        if status is CollectionStatus.NOT_COLLECTED:
-            # The time budget ran out before the measurement started, so no
-            # observation exists. A not-collected result has no timing, even
-            # when a preparatory command ran (for example the route read of
-            # the gateway ping).
-            return CollectionResult(
-                operation_id=operation_id, source=COLLECTION_SOURCES[kind], target=target,
-                status=status, value=value, issues=issues,
-            )
-        return CollectionResult(
-            operation_id=operation_id, source=COLLECTION_SOURCES[kind], target=target,
-            status=status, value=value, issues=issues, **timing,
-        )
-
     if failure is not None:
-        return build(failure[0], None, (_issue(failure[1]),))
+        failure_status, code = failure
+        return _build_result(operation_id, kind, target, timing, failure_status, None, (_issue(code),))
 
     outcome = interpret(legacy)
     if outcome is None:
-        return build(*_invalid_outcome())
+        status, value, issues = _invalid_outcome()
+        return _build_result(operation_id, kind, target, timing, status, value, issues)
+    status, value, issues = outcome
     try:
-        return build(*outcome)
+        return _build_result(operation_id, kind, target, timing, status, value, issues)
     except ValueError:
-        return build(*_invalid_outcome())
+        # The interpreted observation did not pass the model validation.
+        status, value, issues = _invalid_outcome()
+        return _build_result(operation_id, kind, target, timing, status, value, issues)
 
 
-def _collect(operation_id, kind, target, requested, linux, call, interpret, deadline=None) -> CollectionResult:
+def _collect(
+    operation_id, kind, target, requested, linux, function, interpret, deadline=None, arguments=(),
+) -> CollectionResult:
     if not requested:
         return _unperformed(operation_id, kind, target, CollectionStatus.NOT_COLLECTED, "not_requested")
     if not linux:
         return _unperformed(operation_id, kind, target, CollectionStatus.UNSUPPORTED, "unsupported_platform")
     if _deadline_passed(deadline):
         return _unperformed(operation_id, kind, target, CollectionStatus.NOT_COLLECTED, "time_budget_exhausted")
-    return _attempt(operation_id, kind, target, call, interpret)
+    return _attempt(operation_id, kind, target, function, interpret, arguments, deadline)
 
 
 def _budget_was_exhausted(results, system_info) -> bool:
@@ -849,56 +867,55 @@ def collect_diagnostic_snapshot(
 
     routing = _collect(
         "routing", "routing", None, include_routing, linux,
-        lambda: _call_with_deadline(get_routing_snapshot, (), deadline), _interpret_routing, deadline,
+        get_routing_snapshot, _interpret_routing, deadline,
     )
     interfaces = _collect(
         "interfaces", "interfaces", None, include_interfaces, linux,
-        lambda: _call_with_deadline(get_network_interfaces, (), deadline), _interpret_interfaces, deadline,
+        get_network_interfaces, _interpret_interfaces, deadline,
     )
     listening_sockets = _collect(
         "listening_sockets", "listening_sockets", None, include_listening_sockets, linux,
-        lambda: _call_with_deadline(get_listening_ports, (), deadline), _interpret_sockets, deadline,
+        get_listening_ports, _interpret_sockets, deadline,
     )
     local_addresses = _collect(
         "local_addresses", "local_addresses", None, include_local_addresses, linux,
-        lambda: _call_with_deadline(get_local_ip_configuration, (), deadline), _interpret_local_addresses,
+        get_local_ip_configuration, _interpret_local_addresses,
         deadline,
     )
     dns_configuration = _collect(
         "dns_configuration", "dns_configuration", None, include_dns_configuration, linux,
-        lambda: _call_with_deadline(get_dns_configuration, (), deadline), _interpret_dns_configuration,
+        get_dns_configuration, _interpret_dns_configuration,
         deadline,
     )
     interface_statistics = _collect(
         "interface_statistics", "interface_statistics", None, include_interface_statistics, linux,
-        lambda: _call_with_deadline(get_interface_statistics, (), deadline), _interpret_interface_statistics,
+        get_interface_statistics, _interpret_interface_statistics,
         deadline,
     )
-    pings = tuple(
-        _collect(
+    ping_results = []
+    for alias in ping_targets:
+        result = _collect(
             f"ping.{alias}", "ping", alias, True, linux,
-            lambda alias=alias: _call_with_deadline(run_ping_diagnostic, (alias,), deadline),
-            _interpret_ping, deadline,
+            run_ping_diagnostic, _interpret_ping, deadline, arguments=(alias,),
         )
-        for alias in ping_targets
-    )
+        ping_results.append(result)
+    pings = tuple(ping_results)
     dns_query = _collect(
         "dns.query", "dns.query", dns_hostname, include_dns_query, linux,
-        lambda: _call_with_deadline(dns.dns_query, (dns_hostname,), deadline), _interpret_dns_query, deadline,
+        dns.dns_query, _interpret_dns_query, deadline, arguments=(dns_hostname,),
     )
     dns_latency = _collect(
         "dns.latency", "dns.latency", dns_hostname, include_dns_latency, linux,
-        lambda: _call_with_deadline(dns.dns_latency, (dns_hostname,), deadline), _interpret_dns_latency,
-        deadline,
+        dns.dns_latency, _interpret_dns_latency, deadline, arguments=(dns_hostname,),
     )
-    dns_addresses = tuple(
-        _collect(
+    address_results = []
+    for hostname in address_hostnames:
+        result = _collect(
             f"dns.addresses:{hostname}", "dns.addresses", hostname, True, linux,
-            lambda hostname=hostname: _call_with_deadline(dns.lookup_addresses, (hostname,), deadline),
-            _interpret_dns_addresses, deadline,
+            dns.lookup_addresses, _interpret_dns_addresses, deadline, arguments=(hostname,),
         )
-        for hostname in address_hostnames
-    )
+        address_results.append(result)
+    dns_addresses = tuple(address_results)
 
     finished_at = _utc_now()
     duration_seconds = _monotonic() - start

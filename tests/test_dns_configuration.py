@@ -11,6 +11,7 @@ import os
 import subprocess
 from dataclasses import replace
 from datetime import datetime, timezone
+from unittest.mock import Mock
 
 import pytest
 
@@ -98,7 +99,7 @@ def collect_configuration(monkeypatch, text, resolvectl=RESOLVECTL_OUTPUT, sourc
 
 
 def collect(monkeypatch, text, resolvectl=RESOLVECTL_OUTPUT, source=STUB, **options):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     install_resolv_conf(monkeypatch, text, source)
     install_resolvectl(monkeypatch, resolvectl)
     request = dict(DNS_ONLY)
@@ -141,7 +142,7 @@ def open_descriptors():
 @pytest.fixture(autouse=True)
 def resolved_is_running(monkeypatch):
     """By default systemd-resolved is running; tests of the other case patch it again."""
-    monkeypatch.setattr(system_info, "is_systemd_resolved_running", lambda: True)
+    monkeypatch.setattr(system_info, "is_systemd_resolved_running", Mock(return_value=True))
 
 
 @pytest.fixture
@@ -514,7 +515,10 @@ def test_global_and_link_servers_are_parsed():
     global_servers, links, unsupported = parsers.parse_resolvectl_dns(RESOLVECTL_OUTPUT)
 
     assert global_servers == ["9.9.9.9"]
-    assert [(link.interface_index, link.interface_name, link.servers) for link in links] == [
+    pairs = []
+    for link in links:
+        pairs.append((link.interface_index, link.interface_name, link.servers))
+    assert pairs == [
         (2, "enp3s0", ["192.168.1.1", "2001:db8::53"]),
         (3, "wlan0", []),
     ]
@@ -534,7 +538,10 @@ def test_empty_link_list_is_kept_as_a_link():
     global_servers, links, unsupported = parsers.parse_resolvectl_dns("Link 4 (docker0):\n")
 
     assert global_servers == []
-    assert [(link.interface_index, link.interface_name, link.servers) for link in links] == [(4, "docker0", [])]
+    pairs = []
+    for link in links:
+        pairs.append((link.interface_index, link.interface_name, link.servers))
+    assert pairs == [(4, "docker0", [])]
     assert unsupported == 0
 
 
@@ -616,7 +623,10 @@ def test_duplicate_link_index_raises_parsing_error():
 def test_same_name_with_another_index_is_accepted():
     _, links, _ = parsers.parse_resolvectl_dns("Link 2 (eth0):\nLink 3 (eth0):\n")
 
-    assert [link.interface_index for link in links] == [2, 3]
+    interface_indexs = []
+    for link in links:
+        interface_indexs.append(link.interface_index)
+    assert interface_indexs == [2, 3]
 
 
 @pytest.mark.parametrize("name", ["aaaaaaaaaaaaaaaa", "-eth", "..", ".", "e\x1bth", "ethé", "eth/0"])
@@ -1122,7 +1132,10 @@ def test_global_and_link_servers_are_collected(monkeypatch):
     configuration = collect_configuration(monkeypatch, "nameserver 127.0.0.53\n")
 
     assert configuration.global_servers == ["9.9.9.9"]
-    assert [(link.interface_index, link.interface_name, link.servers) for link in configuration.link_servers] == [
+    pairs = []
+    for link in configuration.link_servers:
+        pairs.append((link.interface_index, link.interface_name, link.servers))
+    assert pairs == [
         (2, "enp3s0", ["192.168.1.1", "2001:db8::53"]),
         (3, "wlan0", []),
     ]
@@ -1281,7 +1294,7 @@ def test_the_collector_reads_the_file_only_once(monkeypatch):
 def test_resolvectl_is_not_run_when_systemd_resolved_is_not_running(monkeypatch):
     install_resolv_conf(monkeypatch, "nameserver 127.0.0.53\nsearch a.example\n")
     calls = install_resolvectl(monkeypatch, RESOLVECTL_OUTPUT)
-    monkeypatch.setattr(system_info, "is_systemd_resolved_running", lambda: False)
+    monkeypatch.setattr(system_info, "is_systemd_resolved_running", Mock(return_value=False))
 
     configuration = dns.get_dns_configuration()
 
@@ -1298,12 +1311,12 @@ def test_resolvectl_is_not_run_when_systemd_resolved_is_not_running(monkeypatch)
 def test_the_running_check_is_made_for_every_systemd_file(monkeypatch, source):
     install_resolv_conf(monkeypatch, "nameserver 127.0.0.53\n", source)
     install_resolvectl(monkeypatch, RESOLVECTL_OUTPUT)
-    checks = []
-    monkeypatch.setattr(system_info, "is_systemd_resolved_running", lambda: checks.append(source) or False)
+    running_check = Mock(return_value=False)
+    monkeypatch.setattr(system_info, "is_systemd_resolved_running", running_check)
 
     configuration = dns.get_dns_configuration()
 
-    assert checks == [source]
+    running_check.assert_called_once_with()
     assert configuration.resolver_servers_error_code == "dependency_unavailable"
 
 
@@ -1334,7 +1347,7 @@ def test_the_running_check_is_not_made_when_resolv_conf_cannot_be_read(monkeypat
 
 
 def test_a_stopped_resolved_gives_a_partial_snapshot_result(monkeypatch):
-    monkeypatch.setattr(system_info, "is_systemd_resolved_running", lambda: False)
+    monkeypatch.setattr(system_info, "is_systemd_resolved_running", Mock(return_value=False))
     snapshot = collect(monkeypatch, "nameserver 127.0.0.53\n")
 
     result = snapshot.dns_configuration
@@ -1347,7 +1360,7 @@ def test_a_stopped_resolved_gives_a_partial_snapshot_result(monkeypatch):
 
 
 def test_a_stopped_resolved_does_not_start_any_command_through_the_runner(monkeypatch, subprocess_run):
-    monkeypatch.setattr(system_info, "is_systemd_resolved_running", lambda: False)
+    monkeypatch.setattr(system_info, "is_systemd_resolved_running", Mock(return_value=False))
     install_resolv_conf(monkeypatch, "nameserver 127.0.0.53\n")
 
     configuration = dns.get_dns_configuration()
@@ -1357,13 +1370,16 @@ def test_a_stopped_resolved_does_not_start_any_command_through_the_runner(monkey
 
 
 def test_v2_export_of_a_stopped_resolved(monkeypatch):
-    monkeypatch.setattr(system_info, "is_systemd_resolved_running", lambda: False)
+    monkeypatch.setattr(system_info, "is_systemd_resolved_running", Mock(return_value=False))
     snapshot = collect(monkeypatch, "nameserver 127.0.0.53\n")
 
     section = snapshot_to_dict(snapshot, schema_version=2)["dns_configuration"]
 
     assert section["status"] == "partial"
-    assert [(item["code"], item["field"]) for item in section["issues"]] == [
+    pairs = []
+    for item in section["issues"]:
+        pairs.append((item["code"], item["field"]))
+    assert pairs == [
         ("dependency_unavailable", "resolver_servers"),
     ]
     assert section["value"]["nameservers"] == ["127.0.0.53"]
@@ -1537,11 +1553,16 @@ def test_the_scan_leaves_no_descriptor_open(fake_proc):
 
 def test_the_scan_only_reads_it_does_not_change_the_fake_proc(fake_proc):
     add_process(fake_proc, 200, "systemd-resolve\n")
-    before = sorted(str(path) for path in fake_proc.rglob("*"))
+    paths_before = []
+    for path in fake_proc.rglob("*"):
+        paths_before.append(str(path))
 
     system_info.is_systemd_resolved_running()
 
-    assert sorted(str(path) for path in fake_proc.rglob("*")) == before
+    paths_after = []
+    for path in fake_proc.rglob("*"):
+        paths_after.append(str(path))
+    assert sorted(paths_after) == sorted(paths_before)
     assert (fake_proc / "200" / "comm").read_bytes() == b"systemd-resolve\n"
 
 
@@ -1589,13 +1610,13 @@ def test_a_longer_timeout_than_the_policy_is_rejected(subprocess_run):
     ["resolvectl", "dnsovertls", "eth0", "yes"],
 ])
 def test_other_resolvectl_forms_are_rejected_before_resolution(arguments, monkeypatch, subprocess_run):
-    resolved = []
-    monkeypatch.setattr(command_runner, "_resolve_executable", lambda name: resolved.append(name))
+    resolve = Mock()
+    monkeypatch.setattr(command_runner, "_resolve_executable", resolve)
 
     with pytest.raises(ValidationError):
         command_runner.run_command(arguments)
 
-    assert resolved == []
+    resolve.assert_not_called()
     subprocess_run.assert_not_called()
 
 
@@ -1605,7 +1626,10 @@ def test_the_collector_asks_only_for_the_dns_listing(monkeypatch):
 
     dns.get_dns_configuration()
 
-    assert [arguments for arguments, options in calls] == [["resolvectl", "dns"]]
+    values = []
+    for arguments, options in calls:
+        values.append(arguments)
+    assert values == [["resolvectl", "dns"]]
 
 
 # --- Service API ---------------------------------------------------------------------
@@ -1627,12 +1651,12 @@ def test_service_returns_the_configuration_and_passes_no_deadline_by_default(mon
 
 
 def test_service_passes_the_deadline(monkeypatch):
-    seen = []
-    monkeypatch.setattr(dns, "get_dns_configuration", lambda **options: seen.append(options) or DnsConfiguration())
+    collector = Mock(return_value=DnsConfiguration())
+    monkeypatch.setattr(dns, "get_dns_configuration", collector)
 
     diagnostic_service.get_dns_configuration(deadline=55.5)
 
-    assert seen == [{"deadline": 55.5}]
+    collector.assert_called_once_with(deadline=55.5)
 
 
 def test_service_deadline_is_keyword_only():
@@ -1653,7 +1677,7 @@ def test_service_collects_without_sending_dns_queries(monkeypatch):
 
 
 def test_default_request_does_not_collect_dns_configuration(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     reads = install_resolv_conf(monkeypatch, "nameserver 192.0.2.1\n")
     calls = install_resolvectl(monkeypatch, RESOLVECTL_OUTPUT)
     request = dict(DNS_ONLY, include_dns_configuration=False)
@@ -1671,11 +1695,11 @@ def test_default_request_does_not_collect_dns_configuration(monkeypatch):
 
 
 def test_the_include_flag_is_not_part_of_the_default_request(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     reads = install_resolv_conf(monkeypatch, "nameserver 192.0.2.1\n")
-    monkeypatch.setattr(diagnostic_service, "get_routing_snapshot", lambda **options: None)
-    monkeypatch.setattr(diagnostic_service, "get_network_interfaces", lambda **options: [])
-    monkeypatch.setattr(diagnostic_service, "get_listening_ports", lambda **options: None)
+    monkeypatch.setattr(diagnostic_service, "get_routing_snapshot", Mock(return_value=None))
+    monkeypatch.setattr(diagnostic_service, "get_network_interfaces", Mock(return_value=[]))
+    monkeypatch.setattr(diagnostic_service, "get_listening_ports", Mock(return_value=None))
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot(
         ping_targets=(), address_hostnames=(), include_dns_query=False, include_dns_latency=False,
@@ -1687,7 +1711,7 @@ def test_the_include_flag_is_not_part_of_the_default_request(monkeypatch):
 
 @pytest.mark.parametrize("flag", [1, 0, "yes", None, [], 1.0])
 def test_the_include_flag_must_be_a_bool(flag, monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     reads = install_resolv_conf(monkeypatch, "nameserver 192.0.2.1\n")
 
     with pytest.raises(ValidationError):
@@ -1697,7 +1721,7 @@ def test_the_include_flag_must_be_a_bool(flag, monkeypatch):
 
 
 def test_unsupported_platform_does_not_read_the_file(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: False)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=False))
     reads = install_resolv_conf(monkeypatch, "nameserver 192.0.2.1\n")
     calls = install_resolvectl(monkeypatch, RESOLVECTL_OUTPUT)
 
@@ -1710,7 +1734,7 @@ def test_unsupported_platform_does_not_read_the_file(monkeypatch):
 
 
 def test_dns_configuration_is_collected_after_local_addresses_and_before_pings(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     order = []
 
     def label(name, value):
@@ -1881,7 +1905,10 @@ def test_resolvectl_error_with_unsupported_counter_reports_the_error_code_once()
     outcome = diagnostic_service._interpret_dns_configuration(legacy)
 
     assert outcome[0] is S.PARTIAL
-    assert [(item.code, item.field) for item in outcome[2]] == [("command_not_found", "resolver_servers")]
+    pairs = []
+    for item in outcome[2]:
+        pairs.append((item.code, item.field))
+    assert pairs == [("command_not_found", "resolver_servers")]
 
 
 @pytest.mark.parametrize("error, status, code", [
@@ -1896,7 +1923,7 @@ def test_resolvectl_error_with_unsupported_counter_reports_the_error_code_once()
 def test_resolv_conf_errors_give_a_failure_status_with_one_unfielded_issue(monkeypatch, error, status, code):
     install_resolv_conf(monkeypatch, error)
     calls = install_resolvectl(monkeypatch, RESOLVECTL_OUTPUT)
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
 
     result = diagnostic_service.collect_diagnostic_snapshot(**DNS_ONLY).dns_configuration
 
@@ -1907,7 +1934,7 @@ def test_resolv_conf_errors_give_a_failure_status_with_one_unfielded_issue(monke
 
 
 def test_real_missing_file_in_a_snapshot_is_unavailable(resolv_files, monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
 
     result = diagnostic_service.collect_diagnostic_snapshot(**DNS_ONLY).dns_configuration
 
@@ -1918,7 +1945,7 @@ def test_real_missing_file_in_a_snapshot_is_unavailable(resolv_files, monkeypatc
 def test_real_static_file_in_a_snapshot(resolv_files, monkeypatch):
     path, _ = resolv_files
     path.write_text("nameserver 192.0.2.1\nsearch a.example\n", encoding="utf-8")
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     monkeypatch.setattr(models, "RESOLV_CONF_SOURCES", (str(path),) + RESOLV_CONF_LINK_TARGETS)
 
     result = diagnostic_service.collect_diagnostic_snapshot(**DNS_ONLY).dns_configuration
@@ -1932,7 +1959,7 @@ def test_real_systemd_link_in_a_snapshot(resolv_files, monkeypatch):
     path, target = resolv_files
     target.write_text("nameserver 127.0.0.53\n", encoding="utf-8")
     path.symlink_to(target)
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     monkeypatch.setattr(dns, "SYSTEMD_RESOLVED_FILES", (str(target),))
     monkeypatch.setattr(models, "SYSTEMD_RESOLVED_FILES", (str(target),))
     monkeypatch.setattr(models, "RESOLV_CONF_SOURCES", (str(target),))
@@ -1954,8 +1981,8 @@ def test_error_text_never_reaches_the_snapshot(monkeypatch):
 
 
 def test_programming_errors_are_not_caught_by_the_snapshot(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
-    monkeypatch.setattr(diagnostic_service, "get_dns_configuration", lambda **options: {}["missing"])
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
+    monkeypatch.setattr(diagnostic_service, "get_dns_configuration", Mock(side_effect=KeyError("missing")))
 
     with pytest.raises(KeyError):
         diagnostic_service.collect_diagnostic_snapshot(**DNS_ONLY)
@@ -2008,8 +2035,8 @@ def test_programming_errors_are_not_caught_by_the_snapshot(monkeypatch):
     DnsConfiguration(resolv_conf_error_code="no_such_code"),
 ])
 def test_invalid_legacy_objects_become_invalid_result(legacy, monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
-    monkeypatch.setattr(diagnostic_service, "get_dns_configuration", lambda **options: legacy)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
+    monkeypatch.setattr(diagnostic_service, "get_dns_configuration", Mock(return_value=legacy))
 
     result = diagnostic_service.collect_diagnostic_snapshot(**DNS_ONLY).dns_configuration
 
@@ -2020,8 +2047,8 @@ def test_invalid_legacy_objects_become_invalid_result(legacy, monkeypatch):
 
 def test_a_legacy_unsupported_count_without_servers_becomes_invalid_result(monkeypatch):
     legacy = make_configuration(unsupported_server_count=2)
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
-    monkeypatch.setattr(diagnostic_service, "get_dns_configuration", lambda **options: legacy)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
+    monkeypatch.setattr(diagnostic_service, "get_dns_configuration", Mock(return_value=legacy))
 
     result = diagnostic_service.collect_diagnostic_snapshot(**DNS_ONLY).dns_configuration
 
@@ -2033,8 +2060,8 @@ def test_the_collected_value_is_a_detached_copy(monkeypatch):
         nameservers=["127.0.0.53"], global_servers=["9.9.9.9"],
         link_servers=[LinkDnsServers(2, "eth0", ["192.0.2.1"])],
     )
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
-    monkeypatch.setattr(diagnostic_service, "get_dns_configuration", lambda **options: legacy)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
+    monkeypatch.setattr(diagnostic_service, "get_dns_configuration", Mock(return_value=legacy))
 
     value = diagnostic_service.collect_diagnostic_snapshot(**DNS_ONLY).dns_configuration.value
     legacy.nameservers.append("1.1.1.1")
@@ -2060,7 +2087,10 @@ def test_interpret_accepts_a_time_budget_code_for_the_resolver_part():
     outcome = diagnostic_service._interpret_dns_configuration(legacy)
 
     assert outcome[0] is S.PARTIAL
-    assert [(item.code, item.field) for item in outcome[2]] == [("time_budget_exhausted", "resolver_servers")]
+    pairs = []
+    for item in outcome[2]:
+        pairs.append((item.code, item.field))
+    assert pairs == [("time_budget_exhausted", "resolver_servers")]
 
 
 # --- Snapshot: time budget -----------------------------------------------------------
@@ -2099,7 +2129,7 @@ def install_clock(monkeypatch, command_cost, read_cost=0.0, text="nameserver 127
     monkeypatch.setattr(command_runner, "_remaining_seconds", remaining)
     monkeypatch.setattr(command_runner, "_run_bounded", run)
     monkeypatch.setattr(diagnostic_service, "_monotonic", clock.monotonic)
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     monkeypatch.setattr(system_info, "read_resolv_conf", read)
     return clock, started, reads
 
@@ -2474,7 +2504,7 @@ def test_failure_status_with_a_value_is_rejected():
 
 
 def test_snapshot_without_dns_configuration_is_valid(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     snapshot = diagnostic_service.collect_diagnostic_snapshot(**dict(DNS_ONLY, include_dns_configuration=False))
 
     old_style = replace(snapshot, dns_configuration=None)
@@ -2623,7 +2653,10 @@ def test_v2_partial_result_is_exported_with_its_issues_and_counts(monkeypatch):
     section = snapshot_to_dict(snapshot, schema_version=2)["dns_configuration"]
 
     assert section["status"] == "partial"
-    assert [(item["code"], item["field"]) for item in section["issues"]] == [
+    pairs = []
+    for item in section["issues"]:
+        pairs.append((item["code"], item["field"]))
+    assert pairs == [
         ("parsing_failed", "nameservers"), ("parsing_failed", "search_domains"),
     ]
     assert section["value"]["rejected_nameserver_count"] == 1
@@ -2637,7 +2670,10 @@ def test_v2_resolvectl_failure_keeps_the_resolv_conf_value(monkeypatch):
     section = snapshot_to_dict(snapshot, schema_version=2)["dns_configuration"]
 
     assert section["status"] == "partial"
-    assert [(item["code"], item["field"]) for item in section["issues"]] == [("command_not_found", "resolver_servers")]
+    pairs = []
+    for item in section["issues"]:
+        pairs.append((item["code"], item["field"]))
+    assert pairs == [("command_not_found", "resolver_servers")]
     assert section["value"]["nameservers"] == ["127.0.0.53"]
     assert section["value"]["global_servers"] is None
     assert section["value"]["link_servers"] is None
@@ -2658,7 +2694,10 @@ def test_v2_file_failure_has_no_value_and_a_controlled_issue(monkeypatch, error,
 
     assert section["status"] == status
     assert section["value"] is None
-    assert [(item["code"], item["field"]) for item in section["issues"]] == [(code, None)]
+    pairs = []
+    for item in section["issues"]:
+        pairs.append((item["code"], item["field"]))
+    assert pairs == [(code, None)]
 
 
 def test_v2_export_is_strict_json_and_round_trips(monkeypatch):

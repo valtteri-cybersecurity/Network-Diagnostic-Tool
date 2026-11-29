@@ -20,8 +20,12 @@ class CommandError(DiagnosticError):
         stdout: str = "", stderr: str = "", timeout: Optional[float] = None,
     ):
         super().__init__(message)
-        self.arguments = list(arguments) if arguments is not None else []
-        self.reason = reason if reason is not None else message
+        self.arguments = []
+        if arguments is not None:
+            self.arguments = list(arguments)
+        self.reason = message
+        if reason is not None:
+            self.reason = reason
         self.return_code = return_code
         self.stdout = stdout
         self.stderr = stderr

@@ -11,6 +11,7 @@ import subprocess
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -102,7 +103,7 @@ LOCAL_OFF = {
 
 def collect(monkeypatch, **options):
     """Collect a snapshot on Linux where only the options given are requested."""
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     request = dict(LOCAL_OFF)
     request.update(options)
     return diagnostic_service.collect_diagnostic_snapshot(**request)
@@ -220,7 +221,7 @@ def test_ping_target_reports_stderr_only_output_as_measurement_failed(subprocess
     (["default dev ppp0 scope link"], "The IPv4 default route has no gateway address."),
 ])
 def test_ping_gateway_without_route_or_gateway_is_dependency_unavailable(routes, message, monkeypatch, subprocess_run):
-    monkeypatch.setattr(ping, "get_ip_route", lambda deadline=None: routes)
+    monkeypatch.setattr(ping, "get_ip_route", Mock(return_value=routes))
 
     result = ping.ping_target("gateway")
 
@@ -615,10 +616,14 @@ def test_lookup_addresses_runs_getent_for_both_databases_in_order(monkeypatch):
 
     dns.lookup_addresses("example.com")
 
-    assert [call[0] for call in calls] == [
+    values = []
+    for call in calls:
+        values.append(call[0])
+    assert values == [
         ["getent", "ahostsv4", "example.com"], ["getent", "ahostsv6", "example.com"],
     ]
-    assert all(call[1] == {"allowed_codes": (0, 2), "deadline": None} for call in calls)
+    for call in calls:
+        assert call[1] == {"allowed_codes": (0, 2), "deadline": None}
 
 
 @pytest.mark.parametrize("hostname", ["bad host", "-bad", "", "a" * 300])
@@ -662,8 +667,14 @@ def test_lookup_ip_addresses_keeps_going_when_some_hostnames_fail(monkeypatch):
 
     results = diagnostic_service.lookup_ip_addresses(["good.example", "slow.example", "down.example", "last.example"])
 
-    assert [r.hostname for r in results] == ["good.example", "slow.example", "down.example", "last.example"]
-    assert [r.execution_status for r in results] == [COMPLETE, TIMEOUT, FAILED, COMPLETE]
+    hostnames = []
+    for r in results:
+        hostnames.append(r.hostname)
+    assert hostnames == ["good.example", "slow.example", "down.example", "last.example"]
+    execution_statuses = []
+    for r in results:
+        execution_statuses.append(r.execution_status)
+    assert execution_statuses == [COMPLETE, TIMEOUT, FAILED, COMPLETE]
     assert results[1].ipv4_addresses == V4_ADDRESSES
     assert results[1].ipv6.error_code == "command_timeout"
     assert results[2].ipv4_addresses == [] and results[2].ipv6_addresses == []
@@ -774,7 +785,10 @@ def test_snapshot_with_multiple_hostnames_reports_each_independently(monkeypatch
 
     snapshot = collect(monkeypatch, address_hostnames=("good.example", "slow.example", "down.example"))
 
-    assert [r.status for r in snapshot.dns_addresses] == [S.COMPLETED, S.PARTIAL, S.TIMEOUT]
+    statuses = []
+    for r in snapshot.dns_addresses:
+        statuses.append(r.status)
+    assert statuses == [S.COMPLETED, S.PARTIAL, S.TIMEOUT]
     assert issue_pairs(snapshot.dns_addresses[1]) == [("command_timeout", "ipv6")]
     assert issue_pairs(snapshot.dns_addresses[2]) == [("command_timeout", "ipv4"), ("command_timeout", "ipv6")]
     assert snapshot.dns_addresses[0].value.ipv6.addresses == V6_ADDRESSES
@@ -830,7 +844,7 @@ def test_snapshot_ping_stderr_only_output_is_measurement_failed(monkeypatch, sub
 
 
 def test_snapshot_gateway_ping_without_default_route_is_unavailable(monkeypatch, subprocess_run):
-    monkeypatch.setattr(ping, "get_ip_route", lambda deadline=None: ["10.0.0.0/24 dev eth0 scope link"])
+    monkeypatch.setattr(ping, "get_ip_route", Mock(return_value=["10.0.0.0/24 dev eth0 scope link"]))
 
     result = collect(monkeypatch, ping_targets=("gateway",)).pings[0]
 
@@ -944,7 +958,7 @@ def test_snapshot_dns_latency_lets_programming_errors_propagate(monkeypatch, sub
 
 def snapshot_status_for_legacy_code(monkeypatch, execution_status, code):
     legacy = DnsQueryResult(hostname="example.com", execution_status=execution_status, error_code=code)
-    monkeypatch.setattr(diagnostic_service.dns, "dns_query", lambda hostname: legacy)
+    monkeypatch.setattr(diagnostic_service.dns, "dns_query", Mock(return_value=legacy))
     return collect(monkeypatch, include_dns_query=True).dns_query
 
 
@@ -1060,7 +1074,10 @@ def test_interpret_dns_addresses_without_family_details_failed(execution_status,
 
     assert outcome_status is status
     assert value is None
-    assert [(item.code, item.field) for item in issues] == [(code, None)]
+    pairs = []
+    for item in issues:
+        pairs.append((item.code, item.field))
+    assert pairs == [(code, None)]
 
 
 def test_interpret_dns_addresses_without_family_details_and_invalid_lists_is_invalid():
@@ -1092,7 +1109,10 @@ def test_interpret_dns_addresses_with_one_failed_family_is_partial_with_a_fielde
     assert status is S.PARTIAL
     assert value.ipv4.addresses == []
     assert value.ipv6.addresses is None
-    assert [(item.code, item.field) for item in issues] == [("command_timeout", "ipv6")]
+    pairs = []
+    for item in issues:
+        pairs.append((item.code, item.field))
+    assert pairs == [("command_timeout", "ipv6")]
 
 
 def test_interpret_dns_addresses_detaches_error_text():
@@ -1113,8 +1133,10 @@ def test_interpret_dns_addresses_detaches_error_text():
 
 def patch_network(monkeypatch, routes=None, hostname="host", nic="eth0", ip="192.168.1.5", gateway="192.168.1.1"):
     """Replace the network functions; a value that is an exception is raised."""
+    if routes is None:
+        routes = ["default via 192.168.1.1 dev eth0"]
     values = {
-        "get_ip_route": routes if routes is not None else ["default via 192.168.1.1 dev eth0"],
+        "get_ip_route": routes,
         "get_hostname": hostname, "get_nic": nic, "get_ip": ip, "get_gateway": gateway,
     }
     for name, value in values.items():
@@ -1201,7 +1223,10 @@ def test_snapshot_routing_without_any_usable_field_combines_the_causes(routes_er
 
     assert result.status is status
     assert result.value is None
-    assert [item.field for item in result.issues] == ["hostname", "routes"]
+    fields = []
+    for item in result.issues:
+        fields.append(item.field)
+    assert fields == ["hostname", "routes"]
     assert issue_pairs(result)[0][0] == diagnostic_error_code(hostname_error)
     assert issue_pairs(result)[1][0] == diagnostic_error_code(routes_error)
 
@@ -1326,25 +1351,25 @@ def test_completed_family_addresses_must_equal_the_legacy_list():
         collection("dns.addresses:example.com", "system_resolver", "example.com", S.COMPLETED, value)
 
 
-@pytest.mark.parametrize("change", [
-    lambda family: setattr(family, "addresses", None),
-    lambda family: setattr(family, "error_code", "command_timeout"),
+@pytest.mark.parametrize("field, changed", [
+    ("addresses", None),
+    ("error_code", "command_timeout"),
 ])
-def test_completed_family_needs_addresses_and_no_error_code(change):
+def test_completed_family_needs_addresses_and_no_error_code(field, changed):
     value = address_value("example.com", ok_family(4, "192.0.2.1"), ok_family(6))
-    change(value.ipv4)
+    setattr(value.ipv4, field, changed)
 
     with pytest.raises(ValueError):
         collection("dns.addresses:example.com", "system_resolver", "example.com", S.COMPLETED, value)
 
 
-@pytest.mark.parametrize("change", [
-    lambda family: setattr(family, "addresses", []),
-    lambda family: setattr(family, "error_code", None),
+@pytest.mark.parametrize("field, changed", [
+    ("addresses", []),
+    ("error_code", None),
 ])
-def test_failed_family_has_no_addresses_and_needs_an_error_code(change):
+def test_failed_family_has_no_addresses_and_needs_an_error_code(field, changed):
     value = partial_value()
-    change(value.ipv6)
+    setattr(value.ipv6, field, changed)
 
     with pytest.raises(ValueError):
         build_partial(value=value)
@@ -1653,7 +1678,10 @@ def test_v1_issue_codes_map_every_message_code_to_an_original_code():
 def test_schema_1_exports_precise_pings_with_original_codes():
     data = snapshot_to_dict(failure_snapshot())
 
-    assert [(p["status"], exported_pairs(p)) for p in data["pings"]] == [
+    pairs = []
+    for p in data["pings"]:
+        pairs.append((p["status"], exported_pairs(p)))
+    assert pairs == [
         ("unavailable", [("command_unavailable", None)]),
         ("failed", [("command_failed", None)]),
         ("failed", [("command_failed", None)]),
@@ -1772,7 +1800,10 @@ def test_schema_2_reports_its_version_and_precise_codes():
     data = snapshot_to_dict(failure_snapshot(), schema_version=2)
 
     assert data["schema_version"] == 2
-    assert [exported_pairs(p) for p in data["pings"]] == [
+    values = []
+    for p in data["pings"]:
+        values.append(exported_pairs(p))
+    assert values == [
         [("command_not_found", None)], [("command_permission_denied", None)],
         [("command_incomplete_output", None)], [("command_output_limit_exceeded", None)],
     ]
@@ -2130,7 +2161,7 @@ def test_unsupported_status_still_accepts_unsupported_platform():
 
 def test_legacy_ping_with_unsupported_operation_becomes_failed_invalid_result(monkeypatch):
     legacy = PingResult(target="internet", error="Unknown ping target", error_code="unsupported_operation")
-    monkeypatch.setattr(diagnostic_service, "run_ping_diagnostic", lambda alias: legacy)
+    monkeypatch.setattr(diagnostic_service, "run_ping_diagnostic", Mock(return_value=legacy))
 
     result = collect(monkeypatch, ping_targets=("internet",)).pings[0]
 
@@ -2335,7 +2366,7 @@ def test_interpret_dns_addresses_with_families_and_invalid_legacy_lists_is_inval
 
 def test_snapshot_address_lookup_returning_an_invalid_result_is_failed_invalid_result(monkeypatch):
     legacy = DnsAddressResult(hostname="example.com", execution_status="unknown")
-    monkeypatch.setattr(diagnostic_service.dns, "lookup_addresses", lambda hostname: legacy)
+    monkeypatch.setattr(diagnostic_service.dns, "lookup_addresses", Mock(return_value=legacy))
 
     result = collect(monkeypatch, address_hostnames=("example.com",)).dns_addresses[0]
 
@@ -2349,7 +2380,7 @@ def test_snapshot_address_lookup_returning_an_invalid_result_is_failed_invalid_r
     RoutingSnapshot(hostname="host", routes=[], error_codes=["hostname"]),
 ])
 def test_snapshot_routing_with_an_invalid_legacy_result_is_invalid_result(legacy, monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "get_routing_snapshot", lambda: legacy)
+    monkeypatch.setattr(diagnostic_service, "get_routing_snapshot", Mock(return_value=legacy))
 
     result = collect(monkeypatch, include_routing=True).routing
 

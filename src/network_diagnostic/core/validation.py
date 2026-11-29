@@ -5,7 +5,6 @@ for a rejected value. Values are never converted or corrected silently.
 """
 
 import ipaddress
-import re
 
 from network_diagnostic.core.exceptions import ValidationError
 
@@ -16,14 +15,41 @@ MAX_SHOWN_LENGTH = 64
 MAX_ARGUMENTS = 32
 MAX_ARGUMENT_LENGTH = 512
 
-_HOSTNAME_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
-_DECIMAL_OCTET = re.compile(r"0|[1-9][0-9]{0,2}")
-# A decimal, octal or hexadecimal part accepted by inet_aton(), such as 127 or 0x7f.
-_NUMERIC_LABEL = re.compile(r"0[xX][0-9A-Fa-f]*|[0-9]+")
-_INTERFACE_NAME = re.compile(r"[A-Za-z0-9_.-]{1,15}")
-_IPV6_CHARACTERS = re.compile(r"[0-9A-Fa-f:.]+")
-# Control characters other than NUL, which has its own message.
-_CONTROL_CHARACTERS = re.compile(r"[\x01-\x1f\x7f]")
+ASCII_DIGITS = "0123456789"
+ASCII_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+ASCII_HEX_DIGITS = ASCII_DIGITS + "ABCDEFabcdef"
+
+
+def has_only_characters(value: str, allowed: str) -> bool:
+    """Return whether a non-empty string contains only the given characters."""
+    if not value:
+        return False
+    for character in value:
+        if character not in allowed:
+            return False
+    return True
+
+
+def is_ascii_digits(value: str) -> bool:
+    return has_only_characters(value, ASCII_DIGITS)
+
+
+def is_valid_dns_target_structure(value: object) -> bool:
+    """Check the snapshot's bounded ASCII structure, not hostname semantics."""
+    if type(value) is not str or not 1 <= len(value) <= 254:
+        return False
+    if value.startswith("-"):
+        return False
+    return has_only_characters(value, ASCII_LETTERS + ASCII_DIGITS + ".:-")
+
+
+def _is_numeric_label(value: str) -> bool:
+    # inet_aton also interprets decimal, octal and hexadecimal numeric labels.
+    if value.startswith(("0x", "0X")):
+        if len(value) == 2:
+            return True
+        return has_only_characters(value[2:], ASCII_HEX_DIGITS)
+    return is_ascii_digits(value)
 
 
 def _shown(value: str) -> str:
@@ -40,7 +66,11 @@ def _is_ipv4_address(value: str) -> bool:
         return False
 
     for part in parts:
-        if not _DECIMAL_OCTET.fullmatch(part) or int(part) > 255:
+        if not 1 <= len(part) <= 3 or not is_ascii_digits(part):
+            return False
+        if len(part) > 1 and part.startswith("0"):
+            return False
+        if int(part) > 255:
             return False
 
     return True
@@ -48,7 +78,7 @@ def _is_ipv4_address(value: str) -> bool:
 
 def _is_ipv6_address(value: str) -> bool:
     # Rejects scope IDs, prefixes and brackets before ipaddress parses the value.
-    if not _IPV6_CHARACTERS.fullmatch(value):
+    if not has_only_characters(value, ASCII_HEX_DIGITS + ":."):
         return False
 
     try:
@@ -71,11 +101,20 @@ def _is_hostname(value: str) -> bool:
 
     # Names made only of numeric parts, such as 999.1.2.3 or 0x7f.1, would be read
     # as alternative IPv4 forms by the resolver. They must be valid IPv4 literals.
-    if all(_NUMERIC_LABEL.fullmatch(label) for label in labels):
+    all_numeric = True
+    for label in labels:
+        if not _is_numeric_label(label):
+            all_numeric = False
+            break
+    if all_numeric:
         return False
 
     for label in labels:
-        if not _HOSTNAME_LABEL.fullmatch(label):
+        if not 1 <= len(label) <= 63:
+            return False
+        if label.startswith("-") or label.endswith("-"):
+            return False
+        if not has_only_characters(label, ASCII_LETTERS + ASCII_DIGITS + "-"):
             return False
 
     return True
@@ -113,7 +152,8 @@ def validate_interface_name(value: str) -> None:
         raise ValidationError("interface name must be a string")
 
     if (
-        not _INTERFACE_NAME.fullmatch(value)
+        not 1 <= len(value) <= 15
+        or not has_only_characters(value, ASCII_LETTERS + ASCII_DIGITS + "_.-")
         or value.startswith("-")
         or value in (".", "..")
     ):
@@ -128,9 +168,13 @@ def validate_command_arguments(arguments: list[str]) -> None:
     """
     if (
         not isinstance(arguments, list) or not arguments
-        or not all(isinstance(argument, str) for argument in arguments)
-        or not arguments[0]
     ):
+        raise ValidationError("arguments must be a non-empty list of strings with a command name")
+
+    for argument in arguments:
+        if not isinstance(argument, str):
+            raise ValidationError("arguments must be a non-empty list of strings with a command name")
+    if not arguments[0]:
         raise ValidationError("arguments must be a non-empty list of strings with a command name")
 
     if len(arguments) > MAX_ARGUMENTS:
@@ -143,8 +187,9 @@ def validate_command_arguments(arguments: list[str]) -> None:
         if "\0" in argument:
             raise ValidationError("arguments must not contain NUL characters")
 
-        if _CONTROL_CHARACTERS.search(argument):
-            raise ValidationError("arguments must not contain control characters")
+        for character in argument:
+            if 1 <= ord(character) <= 31 or ord(character) == 127:
+                raise ValidationError("arguments must not contain control characters")
 
 
 def validate_timeout(timeout: float) -> None:

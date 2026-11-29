@@ -9,7 +9,6 @@ measurement is returned as None, never as zero.
 import ipaddress
 import json
 import math
-import re
 from typing import Callable, Optional
 
 from network_diagnostic.core.exceptions import ParsingError, ValidationError
@@ -20,7 +19,9 @@ from network_diagnostic.core.models import (
     ListeningSocket, LocalAddress, LocalIpConfiguration, NetworkInterface, PingResult, is_valid_scope_text,
     is_valid_search_domain,
 )
-from network_diagnostic.core.validation import validate_interface_name, validate_ipv4_address
+from network_diagnostic.core.validation import (
+    ASCII_DIGITS, has_only_characters, is_ascii_digits, validate_interface_name, validate_ipv4_address,
+)
 
 
 MAX_PORT = 65535
@@ -36,25 +37,30 @@ _ROUTE_KEYWORDS = ("via", "dev", "src", "metric")
 # integer (BusyBox). Any difference below one percentage point is rounding.
 LOSS_TOLERANCE_PERCENT = 1.0
 
-_COUNT = re.compile(r"[0-9]+")
-_NON_NEGATIVE_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
-_PORT = re.compile(r"[0-9]{1,5}")
-_DNS_STATUS = re.compile(r"[A-Z][A-Z0-9]*")
-_DIG_STATUS = re.compile(r"status:\s*([^,\s]*)")
-_DIG_ANSWER = re.compile(r"ANSWER:\s*([^,\s]*)")
-_DIG_QUERY_TIME = re.compile(r"Query time:([^\n]*)")
-_DIG_QUERY_TIME_VALUE = re.compile(r"\s*([0-9]+(?:\.[0-9]+)?)\s*msec\s*")
+def _is_decimal_number(text: str) -> bool:
+    whole, separator, fraction = text.partition(".")
+    if not is_ascii_digits(whole):
+        return False
+    if separator and not is_ascii_digits(fraction):
+        return False
+    return True
+
+
+def _is_dns_status(text: str) -> bool:
+    if not text or text[0] not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        return False
+    return has_only_characters(text, "ABCDEFGHIJKLMNOPQRSTUVWXYZ" + ASCII_DIGITS)
 
 
 def _parse_count(text: str, message: str = "Unable to parse packet statistics") -> int:
-    if len(text) > MAX_COUNT_DIGITS or not _COUNT.fullmatch(text):
+    if len(text) > MAX_COUNT_DIGITS or not is_ascii_digits(text):
         raise ParsingError(message)
     return int(text)
 
 
 def _parse_non_negative_number(text: str, message: str) -> float:
-    # The pattern rejects signs, exponents, NaN and infinity before float().
-    if len(text) > MAX_DECIMAL_TOKEN_LENGTH or not _NON_NEGATIVE_NUMBER.fullmatch(text):
+    # Reject signs, exponents, NaN and infinity before float().
+    if len(text) > MAX_DECIMAL_TOKEN_LENGTH or not _is_decimal_number(text):
         raise ParsingError(message)
     value = float(text)
     if not math.isfinite(value):
@@ -72,7 +78,9 @@ def _validated(validator: Callable[[str], None], value: str, description: str) -
 
 def parse_port(text: str) -> int:
     """Return a decimal port number in the range 0-65535."""
-    if not isinstance(text, str) or not _PORT.fullmatch(text) or int(text) > MAX_PORT:
+    if not isinstance(text, str) or not 1 <= len(text) <= 5 or not is_ascii_digits(text):
+        raise ParsingError("Invalid port number")
+    if int(text) > MAX_PORT:
         raise ParsingError("Invalid port number")
     return int(text)
 
@@ -82,8 +90,13 @@ def parse_ping_statistics(output: str, target: str) -> PingResult:
     lines = output.splitlines()
     # Hostnames cannot contain spaces, so a target such as "transmitted.example"
     # in the PING header is not mistaken for the summary line.
-    summaries = [line for line in lines if "packets transmitted" in line]
-    rtt_lines = [line for line in lines if line.startswith("rtt ") or line.startswith("round-trip ")]
+    summaries = []
+    rtt_lines = []
+    for line in lines:
+        if "packets transmitted" in line:
+            summaries.append(line)
+        if line.startswith("rtt ") or line.startswith("round-trip "):
+            rtt_lines.append(line)
 
     if not summaries:
         raise ParsingError("No packet statistics found")
@@ -143,9 +156,10 @@ def parse_ping_statistics(output: str, target: str) -> PingResult:
     values = rtt_line.split("=", 1)[1].replace(" ms", "").strip().split("/")
     if len(values) != 4:
         raise ParsingError("Unable to parse latency statistics")
-    minimum, average, maximum, deviation = [
-        _parse_non_negative_number(value, "Unable to parse latency statistics") for value in values
-    ]
+    parsed_values = []
+    for value in values:
+        parsed_values.append(_parse_non_negative_number(value, "Unable to parse latency statistics"))
+    minimum, average, maximum, deviation = parsed_values
 
     if received == 0:
         raise ParsingError("Invalid latency statistics: latency reported without received packets")
@@ -249,8 +263,28 @@ def parse_getent_family_addresses(output: str, version: int) -> list[str]:
     return addresses
 
 
-def _single_value(pattern: re.Pattern, output: str, description: str) -> Optional[str]:
-    values = pattern.findall(output)
+def _single_value(marker: str, output: str, description: str) -> Optional[str]:
+    """Read repeated dig fields, keeping the original token/line boundaries."""
+    values = []
+    position = 0
+    while True:
+        found = output.find(marker, position)
+        if found == -1:
+            break
+        start = found + len(marker)
+        end = start
+        if marker == "Query time:":
+            while end < len(output) and output[end] != "\n":
+                end += 1
+        else:
+            # dig's token fields allow Unicode whitespace, unlike resolv.conf.
+            while start < len(output) and output[start].isspace():
+                start += 1
+            end = start
+            while end < len(output) and output[end] != "," and not output[end].isspace():
+                end += 1
+        values.append(output[start:end])
+        position = end
     if not values:
         return None
     for value in values:
@@ -265,24 +299,25 @@ def parse_dig_output(output: str, hostname: str) -> DnsLatencyResult:
     The response code and the query time are kept separate: a fast response
     does not mean that the name was resolved.
     """
-    status = _single_value(_DIG_STATUS, output, "response status")
+    status = _single_value("status:", output, "response status")
     if status is None:
         raise ParsingError("Unable to parse DNS response status")
-    if not _DNS_STATUS.fullmatch(status):
+    if not _is_dns_status(status):
         raise ParsingError("Invalid DNS response status")
 
     answer_count = None
-    answer_text = _single_value(_DIG_ANSWER, output, "answer count")
+    answer_text = _single_value("ANSWER:", output, "answer count")
     if answer_text is not None:
         answer_count = _parse_count(answer_text, "Invalid DNS answer count")
 
     latency = None
-    time_text = _single_value(_DIG_QUERY_TIME, output, "query time")
+    time_text = _single_value("Query time:", output, "query time")
     if time_text is not None:
-        match = _DIG_QUERY_TIME_VALUE.fullmatch(time_text)
-        if match is None:
+        time_text = time_text.strip()
+        if not time_text.endswith("msec"):
             raise ParsingError("Invalid DNS query time")
-        latency = _parse_non_negative_number(match.group(1), "Invalid DNS query time")
+        number_text = time_text[:-4].rstrip()
+        latency = _parse_non_negative_number(number_text, "Invalid DNS query time")
 
     resolved = None
     if status != "NOERROR":
@@ -757,7 +792,7 @@ def parse_resolv_conf(text: str) -> DnsConfiguration:
         if not line or line[0] in (" ", "\t", "#", ";"):
             continue
         parts = []
-        for part in re.split(r"[ \t]+", line):
+        for part in line.replace("\t", " ").split(" "):
             if part:
                 parts.append(part)
         keyword = parts[0]
@@ -792,7 +827,18 @@ def parse_resolv_conf(text: str) -> DnsConfiguration:
     return configuration
 
 
-_RESOLVECTL_LINK = re.compile(r"Link ([0-9]+) \(([^()\s]+)\):")
+def _resolvectl_link_header(line: str) -> tuple[str, str, str]:
+    """Return the index text, name and remaining servers of one Link line."""
+    if not line.startswith("Link "):
+        raise ParsingError("Unrecognized line in resolvectl output")
+    index_text, separator, remainder = line[5:].partition(" (")
+    name, closing, servers = remainder.partition("):")
+    if not separator or not closing or not is_ascii_digits(index_text) or not name:
+        raise ParsingError("Unrecognized line in resolvectl output")
+    for character in name:
+        if character in "()" or character.isspace():
+            raise ParsingError("Unrecognized line in resolvectl output")
+    return index_text, name, servers
 
 
 def _resolvectl_servers(tokens: list[str]) -> tuple[list[str], int]:
@@ -831,14 +877,10 @@ def parse_resolvectl_dns(output: str) -> tuple[list[str], list[LinkDnsServers], 
             unsupported += skipped
             continue
 
-        match = _RESOLVECTL_LINK.match(line)
-        if match is None:
-            raise ParsingError("Unrecognized line in resolvectl output")
-        index_text = match.group(1)
+        index_text, name, servers_text = _resolvectl_link_header(line)
         if len(index_text) > 10:
             raise ParsingError("Invalid interface index in resolvectl output")
         index = int(index_text)
-        name = match.group(2)
         if index < 1 or index > 2**31 - 1 or index in seen_indexes:
             raise ParsingError("Invalid interface index in resolvectl output")
         try:
@@ -846,7 +888,7 @@ def parse_resolvectl_dns(output: str) -> tuple[list[str], list[LinkDnsServers], 
         except ValidationError:
             raise ParsingError("Invalid interface name in resolvectl output") from None
         seen_indexes.add(index)
-        servers, skipped = _resolvectl_servers(line[match.end():].split())
+        servers, skipped = _resolvectl_servers(servers_text.split())
         unsupported += skipped
         links.append(LinkDnsServers(interface_index=index, interface_name=name, servers=servers))
 
@@ -870,16 +912,20 @@ def _parse_traffic_counters(statistics: dict, name: str) -> tuple[Optional[Traff
     if type(direction) is not dict:
         return None, 1
 
-    counters = TrafficCounters()
+    values = {}
     invalid = 0
     for name in _COUNTER_NAMES:
         if name not in direction:
             continue
         value = direction[name]
         if is_valid_counter(value):
-            setattr(counters, name, value)
+            values[name] = value
         else:
             invalid += 1
+    counters = TrafficCounters(
+        bytes=values.get("bytes"), packets=values.get("packets"),
+        errors=values.get("errors"), dropped=values.get("dropped"),
+    )
     return counters, invalid
 
 

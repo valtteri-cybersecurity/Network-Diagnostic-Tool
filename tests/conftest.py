@@ -24,7 +24,9 @@ def subprocess_run(request, monkeypatch):
         return None
     command = Mock(side_effect=AssertionError("Real system commands are forbidden"))
     monkeypatch.setattr(command_runner, "_run_bounded", command)
-    monkeypatch.setattr(command_runner, "_resolve_executable", lambda name: f"/usr/bin/{name}")
+    def _fake_resolve_executable(name):
+        return f'/usr/bin/{name}'
+    monkeypatch.setattr(command_runner, "_resolve_executable", _fake_resolve_executable)
     # Block every other way of starting a process or signalling a process group.
     monkeypatch.setattr(
         command_runner.subprocess,

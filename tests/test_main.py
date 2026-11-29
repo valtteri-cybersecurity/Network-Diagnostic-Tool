@@ -192,12 +192,14 @@ def test_main_displays_dns_latency_with_service_analysis(
 def test_main_displays_address_lookups_of_all_sites(user_input, monkeypatch):
     user_input.side_effect = ["2", "3", "4", "5"]
     sites = ["google.com", "wikipedia.com", "example.com", "yle.fi"]
-    reports = [DnsAddressResult(
-        hostname=site,
-        execution_status=ExecutionStatus.COMPLETED,
-        ipv4_addresses=["192.0.2.10"],
-        ipv6_addresses=[],
-    ) for site in sites]
+    reports = []
+    for site in sites:
+        reports.append(DnsAddressResult(
+            hostname=site,
+            execution_status=ExecutionStatus.COMPLETED,
+            ipv4_addresses=["192.0.2.10"],
+            ipv6_addresses=[],
+        ))
     diagnostic = Mock(return_value=reports)
     display = Mock()
     monkeypatch.setattr(main.diagnostic_service, "lookup_ip_addresses", diagnostic)
@@ -427,7 +429,10 @@ def test_console_script_and_module_entry_use_the_same_run_function():
     import network_diagnostic.__main__ as module_entry
 
     entry_points = metadata.distribution("network-diagnostic").entry_points
-    scripts = {entry.name: entry.value for entry in entry_points if entry.group == "console_scripts"}
+    scripts = {}
+    for entry in entry_points:
+        if entry.group == "console_scripts":
+            scripts[entry.name] = entry.value
 
     assert scripts == {"network-diagnostic": "network_diagnostic.cli.main:run"}
     assert module_entry.run is main.run
@@ -439,7 +444,11 @@ def test_main_displays_snapshot_without_default_route(user_input, subprocess_run
         "ip": subprocess.CompletedProcess([], 0, "", ""),
         "hostname": subprocess.CompletedProcess([], 0, "workstation\n", ""),
     }
-    subprocess_run.side_effect = lambda arguments, **kwargs: responses[arguments[0]]
+
+    def respond(arguments, **kwargs):
+        return responses[arguments[0]]
+
+    subprocess_run.side_effect = respond
     display = Mock()
     display_error = Mock()
     monkeypatch.setattr(main.output, "display_routing_table", display)
@@ -478,7 +487,10 @@ def test_main_recovers_from_real_runner_errors(error, message, user_input, subpr
     assert main.output.mainmenu1.call_count == 2
     display.assert_called_once_with(message)
     display_table.assert_called_once_with("workstation", None, None, None, None)
-    assert [item.args[0] for item in subprocess_run.call_args_list] == [["ip", "-4", "route"], ["hostname"]]
+    commands = []
+    for item in subprocess_run.call_args_list:
+        commands.append(item.args[0])
+    assert commands == [["ip", "-4", "route"], ["hostname"]]
 
 
 @pytest.mark.parametrize("fixture_name, returncode, received, loss, latency, variation", [
@@ -575,7 +587,10 @@ def test_main_reports_ping_execution_errors_and_allows_continuing(
     assert f"{'reachable':<20}: True" in second_report
     assert "PING_ERROR:" not in captured.out
     assert captured.err == ""
-    assert [item.args[0][-1] for item in subprocess_run.call_args_list] == ["8.8.8.8", "127.0.0.1"]
+    targets = []
+    for item in subprocess_run.call_args_list:
+        targets.append(item.args[0][-1])
+    assert targets == ["8.8.8.8", "127.0.0.1"]
     assert user_input.call_count == 5
 
 
@@ -626,7 +641,11 @@ def test_main_reports_invalid_route_interface_without_address_command(user_input
         "ip": subprocess.CompletedProcess([], 0, "default via 192.0.2.1 dev -f\n", ""),
         "hostname": subprocess.CompletedProcess([], 0, "workstation\n", ""),
     }
-    subprocess_run.side_effect = lambda arguments, **kwargs: responses[arguments[0]]
+
+    def respond(arguments, **kwargs):
+        return responses[arguments[0]]
+
+    subprocess_run.side_effect = respond
 
     main.main()
 
@@ -638,7 +657,10 @@ def test_main_reports_invalid_route_interface_without_address_command(user_input
     assert "Interface: Unavailable" in output
     assert user_input.call_count == 4
     assert main.output.mainmenu1.call_count == 2
-    assert [item.args[0] for item in subprocess_run.call_args_list] == [
+    commands = []
+    for item in subprocess_run.call_args_list:
+        commands.append(item.args[0])
+    assert commands == [
         ["ip", "-4", "route"], ["hostname"],
     ]
 
@@ -671,7 +693,11 @@ def test_main_reports_invalid_route_source_address_as_controlled_error(user_inpu
         "ip": subprocess.CompletedProcess([], 0, "default via 192.0.2.1 dev enp3s0 src not-an-address\n", ""),
         "hostname": subprocess.CompletedProcess([], 0, "workstation\n", ""),
     }
-    subprocess_run.side_effect = lambda arguments, **kwargs: responses[arguments[0]]
+
+    def respond(arguments, **kwargs):
+        return responses[arguments[0]]
+
+    subprocess_run.side_effect = respond
 
     main.main()
 

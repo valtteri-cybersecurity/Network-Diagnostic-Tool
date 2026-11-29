@@ -26,15 +26,13 @@ def release_paths(monkeypatch, tmp_path, isolated_os):
     vendor.parent.mkdir(parents=True)
     monkeypatch.setattr(system_info, "SYSTEM_OS_RELEASE", system)
     monkeypatch.setattr(system_info, "VENDOR_OS_RELEASE", vendor)
-    monkeypatch.setattr(system_info, "_is_linux", lambda: True)
-    monkeypatch.setattr(
-        system_info.os, "uname",
-        lambda: SimpleNamespace(
-            sysname="Linux", nodename="fixture-host", release="6.8.0-fixture",
-            version="#1 SMP fixture", machine="x86_64",
-        ),
+    monkeypatch.setattr(system_info, "_is_linux", Mock(return_value=True))
+    uname = SimpleNamespace(
+        sysname="Linux", nodename="fixture-host", release="6.8.0-fixture",
+        version="#1 SMP fixture", machine="x86_64",
     )
-    monkeypatch.setattr(system_info, "platform", SimpleNamespace(python_version=lambda: "3.12.3"))
+    monkeypatch.setattr(system_info.os, "uname", Mock(return_value=uname))
+    monkeypatch.setattr(system_info, "platform", SimpleNamespace(python_version=Mock(return_value="3.12.3")))
     return system, vendor
 
 
@@ -301,6 +299,56 @@ def test_release_quoting_and_escaping_are_preserved_as_text(release_paths):
     assert result.issues == ()
 
 
+@pytest.mark.parametrize("line, expected", [
+    (r'VERSION="keep \d and \$ and \` and \\"', "keep \\d and $ and ` and \\"),
+    ("VERSION='no \\ escapes in single quotes'", "no \\ escapes in single quotes"),
+    (r"VERSION=bare\'quote\\", "bare'quote\\"),
+    ("VERSION=''", ""),
+    ('VERSION=""', ""),
+    ("VERSION=", ""),
+])
+def test_release_value_quoting_contract(release_paths, line, expected):
+    system, _ = release_paths
+    system.write_text(f"ID=example\n{line}\n", encoding="utf-8")
+
+    result = system_info.collect_system_info()
+
+    assert result.issues == ()
+    if expected == "":
+        assert result.distribution_version is None
+    else:
+        assert result.distribution_version == expected
+
+
+@pytest.mark.parametrize("line", [
+    "VERSION='unterminated",
+    "VERSION='",
+    "VERSION='a'b'",
+    'VERSION="unterminated',
+    'VERSION="',
+    'VERSION="a"b"',
+    'VERSION="ends with backslash\\"',
+    "VERSION=ends-with-backslash\\",
+    'VERSION=a"b',
+    "VERSION=a'b",
+    "VERSION=two words",
+    "VERSION=tab\tseparated",
+    "=value",
+    "version=lowercase",
+    "1VERSION=digit-first",
+    "VER-SION=dash",
+])
+def test_release_malformed_values_and_keys_are_rejected(release_paths, line):
+    system, _ = release_paths
+    system.write_text(f"ID=example\n{line}\n", encoding="utf-8")
+
+    result = system_info.collect_system_info()
+
+    assert result.distribution_id == "example"
+    assert result.distribution_version is None
+    assert result.issues == (SystemInfoIssue("os_release", "invalid_format"),)
+
+
 def test_malformed_assignments_and_empty_values_are_reported_separately(release_paths):
     system, _ = release_paths
     system.write_text('NAME=initial\nNAME="bad\nnot-an-assignment\nVERSION=\n', encoding="utf-8")
@@ -327,13 +375,11 @@ def test_invalid_distribution_family_list_does_not_remove_identity(release_paths
 def test_empty_and_invalid_runtime_values_preserve_independent_observations(release_paths, monkeypatch):
     system, _ = release_paths
     system.write_text("ID=example\n", encoding="utf-8")
-    monkeypatch.setattr(
-        system_info.os, "uname",
-        lambda: SimpleNamespace(
-            sysname="Linux", nodename="fixture\x7fhost", release="",
-            version="#1 SMP fixture", machine="x86_64",
-        ),
+    uname = SimpleNamespace(
+        sysname="Linux", nodename="fixture\x7fhost", release="",
+        version="#1 SMP fixture", machine="x86_64",
     )
+    monkeypatch.setattr(system_info.os, "uname", Mock(return_value=uname))
 
     result = system_info.collect_system_info()
 
@@ -394,5 +440,6 @@ def test_opened_non_regular_descriptor_is_closed(release_paths, monkeypatch):
     ({"hostname": "present", "issues": (SystemInfoIssue("hostname", "invalid_value"),)}, "invalid observations"),
 ])
 def test_system_info_model_rejects_invalid_or_contradictory_observations(fields, message):
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError) as caught:
         SystemInfo(**fields)
+    assert message in str(caught.value)

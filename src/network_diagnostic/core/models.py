@@ -3,12 +3,14 @@ from datetime import datetime, timezone
 from enum import Enum
 import ipaddress
 import math
-import re
 from typing import Generic, Optional, TypeVar
 from uuid import UUID
 
 from network_diagnostic.core.exceptions import ValidationError
-from network_diagnostic.core.validation import validate_interface_name, validate_ipv4_address
+from network_diagnostic.core.validation import (
+    ASCII_DIGITS, ASCII_LETTERS, has_only_characters, is_ascii_digits,
+    is_valid_dns_target_structure, validate_interface_name, validate_ipv4_address,
+)
 
 
 @dataclass
@@ -192,7 +194,6 @@ LOCAL_ADDRESS_FLAGS = (
     "dynamic", "temporary", "deprecated", "tentative", "dadfailed", "secondary",
     "noprefixroute", "mngtmpaddr",
 )
-_SCOPE_TEXT = re.compile(r"[a-z0-9]{1,32}")
 
 
 @dataclass
@@ -252,7 +253,6 @@ SYSTEMD_RESOLVED_FILES = (
     "/usr/lib/systemd/resolv.conf",
     "/lib/systemd/resolv.conf",
 )
-_DOMAIN_LABEL = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?")
 
 
 def is_valid_search_domain(value: object) -> bool:
@@ -270,7 +270,11 @@ def is_valid_search_domain(value: object) -> bool:
     if not name or len(name) > 253:
         return False
     for label in name.split("."):
-        if _DOMAIN_LABEL.fullmatch(label) is None:
+        if not 1 <= len(label) <= 63:
+            return False
+        if label.startswith("-") or label.endswith("-"):
+            return False
+        if not has_only_characters(label, ASCII_LETTERS + ASCII_DIGITS + "_-"):
             return False
     return True
 
@@ -317,12 +321,16 @@ class DnsConfiguration:
 # Interface statistics (phase 14C.6). Counters are unsigned 64-bit values.
 MAX_COUNTER_VALUE = 2**64 - 1
 STATISTICS_SOURCES = ("stats64", "stats")
-_OPERATIONAL_STATE_TEXT = re.compile(r"[A-Z][A-Z_]{0,31}")
 
 
 def is_valid_operational_state(value: object) -> bool:
     """Accept an upper-case token such as UP, DOWN, UNKNOWN or LOWERLAYERDOWN."""
-    return type(value) is str and _OPERATIONAL_STATE_TEXT.fullmatch(value) is not None
+    if type(value) is not str or not 1 <= len(value) <= 32:
+        return False
+    uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    if value[0] not in uppercase:
+        return False
+    return has_only_characters(value, uppercase + "_")
 
 
 def is_valid_counter(value: object) -> bool:
@@ -374,10 +382,9 @@ class InterfaceStatisticsReport:
 
 
 def is_valid_scope_text(value: object) -> bool:
-    return type(value) is str and _SCOPE_TEXT.fullmatch(value) is not None
-
-
-_DISTRIBUTION_ID = re.compile(r"[a-z0-9._-]+")
+    if type(value) is not str or not 1 <= len(value) <= 32:
+        return False
+    return has_only_characters(value, "abcdefghijklmnopqrstuvwxyz" + ASCII_DIGITS)
 
 
 def is_valid_system_text(value: object) -> bool:
@@ -393,7 +400,9 @@ def is_valid_system_text(value: object) -> bool:
 
 def is_valid_distribution_id(value: object) -> bool:
     """Check an os-release ID or an ID_LIKE entry."""
-    return is_valid_system_text(value) and _DISTRIBUTION_ID.fullmatch(value) is not None
+    if not is_valid_system_text(value):
+        return False
+    return has_only_characters(value, "abcdefghijklmnopqrstuvwxyz" + ASCII_DIGITS + "._-")
 
 
 @dataclass(frozen=True)
@@ -444,18 +453,19 @@ class SystemInfo:
             "hostname": self.hostname,
             "python_version": self.python_version,
         }
-        if any(value is not None and not is_valid_system_text(value) for value in text_values.values()):
-            raise ValueError("system observations must be bounded printable text")
+        for value in text_values.values():
+            if value is not None and not is_valid_system_text(value):
+                raise ValueError("system observations must be bounded printable text")
         if self.distribution_id is not None and not is_valid_distribution_id(self.distribution_id):
             raise ValueError("distribution_id must be an os-release identifier")
 
         identifiers = self.distribution_id_like
-        if identifiers is not None and (
-            type(identifiers) is not tuple
-            or not identifiers
-            or not all(is_valid_distribution_id(identifier) for identifier in identifiers)
-        ):
-            raise ValueError("distribution_id_like must be a non-empty tuple of identifiers")
+        if identifiers is not None:
+            if type(identifiers) is not tuple or not identifiers:
+                raise ValueError("distribution_id_like must be a non-empty tuple of identifiers")
+            for identifier in identifiers:
+                if not is_valid_distribution_id(identifier):
+                    raise ValueError("distribution_id_like must be a non-empty tuple of identifiers")
 
         if type(self.issues) is not tuple:
             raise ValueError("system information issues must be a tuple")
@@ -618,9 +628,6 @@ def _validate_duration(value: float) -> None:
 
 
 # C0 controls, DEL and C1 controls. Observed strings are rejected, never cleaned.
-_CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-_PORT_TEXT = re.compile(r"[0-9]{1,5}")
-_DNS_STATUS_TEXT = re.compile(r"[A-Z][A-Z0-9]{0,31}")
 _MAX_PORT = 65535
 # Largest integer that JSON consumers (JavaScript) represent exactly.
 _MAX_SAFE_INTEGER = 2**53 - 1
@@ -636,8 +643,12 @@ def _text(value, *, optional=True, single_token=False) -> None:
     """Accept an exact str without control characters; None only if optional."""
     if value is None and optional:
         return
-    if type(value) is not str or _CONTROL_CHARACTERS.search(value) is not None:
+    if type(value) is not str:
         _fail("observation text must be a string without control characters")
+    for character in value:
+        number = ord(character)
+        if number <= 31 or 127 <= number <= 159:
+            _fail("observation text must be a string without control characters")
     if single_token and (not value or value.split() != [value]):
         _fail("observation token must be non-empty and contain no whitespace")
 
@@ -721,7 +732,9 @@ def _port_text(value) -> None:
     if value is None:
         return
     _text(value)
-    if value != "*" and (_PORT_TEXT.fullmatch(value) is None or int(value) > _MAX_PORT):
+    if value == "*":
+        return
+    if not 1 <= len(value) <= 5 or not is_ascii_digits(value) or int(value) > _MAX_PORT:
         _fail("port must be * or 0-65535")
 
 
@@ -735,7 +748,8 @@ def _socket_address(value) -> None:
         closing = host.find("]")
         if closing == -1 or (host[closing + 1:] and not host[closing + 1:].startswith("%")):
             _fail("invalid socket address")
-        scope = host[closing + 2:] if host[closing + 1:] else None
+        if host[closing + 1:]:
+            scope = host[closing + 2:]
         host = host[1:closing]
     if "%" in host:
         if scope is not None:
@@ -779,21 +793,36 @@ def _validate_routing_value(value, status, issues) -> None:
     _routing_address(value.ip_address)
     _routing_address(value.gateway)
     if value.routes is not None:
-        if type(value.routes) is not list or any(type(line) is not str for line in value.routes):
+        if type(value.routes) is not list:
             _fail("routes must be a list of strings")
-    if (
-        type(value.errors) is not dict
-        or any(key not in _ROUTING_FIELDS or type(key) is not str for key in value.errors)
-        or any(type(message) is not str for message in value.errors.values())
-    ):
+        for line in value.routes:
+            if type(line) is not str:
+                _fail("routes must be a list of strings")
+    if type(value.errors) is not dict:
         _fail("routing errors must map routing field names to strings")
+    for key, message in value.errors.items():
+        if type(key) is not str or key not in _ROUTING_FIELDS or type(message) is not str:
+            _fail("routing errors must map routing field names to strings")
     _validate_error_codes(value.error_codes, _ROUTING_FIELDS)
     if status is CollectionStatus.COMPLETED and (value.errors or value.error_codes):
         _fail("completed routing value must have no errors")
     if status is CollectionStatus.PARTIAL:
         for issue in issues:
-            if getattr(value, issue.field) is not None:
+            if _routing_field_value(value, issue.field) is not None:
                 _fail(_ROUTING_REQUIRED_NONE)
+
+
+def _routing_field_value(value, field):
+    """Return one routing observation; CollectionResult has already limited field to _ROUTING_FIELDS."""
+    if field == "hostname":
+        return value.hostname
+    if field == "interface":
+        return value.interface
+    if field == "ip_address":
+        return value.ip_address
+    if field == "gateway":
+        return value.gateway
+    return value.routes
 
 
 def _validate_interfaces_value(value) -> None:
@@ -1095,7 +1124,10 @@ def _validate_dns_latency_value(value, target) -> None:
     _validate_dns_common(value, target)
     if value.dns_status is not None:
         _text(value.dns_status)
-        if _DNS_STATUS_TEXT.fullmatch(value.dns_status) is None:
+        uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        if not 1 <= len(value.dns_status) <= 32 or value.dns_status[0] not in uppercase:
+            _fail("invalid DNS status")
+        if not has_only_characters(value.dns_status, uppercase + ASCII_DIGITS):
             _fail("invalid DNS status")
     _flag(value.resolved)
     _number(value.dns_latency_ms)
@@ -1245,11 +1277,7 @@ class CollectionResult(Generic[_T]):
             if type(self.target) is not str or self.target not in _PING_TARGETS or self.operation_id != f"ping.{self.target}":
                 raise ValueError("ping operation_id and predefined target must match")
         else:
-            if (
-                type(self.target) is not str
-                or re.fullmatch(r"[A-Za-z0-9.:-]{1,254}", self.target) is None
-                or self.target.startswith("-")
-            ):
+            if not is_valid_dns_target_structure(self.target):
                 raise ValueError("DNS target must have bounded non-option ASCII structure")
             if self.operation_id in ("dns.query", "dns.latency"):
                 kind = self.operation_id
@@ -1259,10 +1287,11 @@ class CollectionResult(Generic[_T]):
                 raise ValueError("operation_id must identify a supported diagnostic operation")
         if type(self.source) is not str or self.source != COLLECTION_SOURCES[kind]:
             raise ValueError("source must match the diagnostic operation")
-        if not isinstance(self.issues, tuple) or not all(
-            isinstance(issue, CollectionIssue) for issue in self.issues
-        ):
+        if not isinstance(self.issues, tuple):
             raise ValueError("issues must be a tuple of CollectionIssue objects")
+        for issue in self.issues:
+            if not isinstance(issue, CollectionIssue):
+                raise ValueError("issues must be a tuple of CollectionIssue objects")
         seen_issues = set()
         for issue in self.issues:
             issue.validate()
@@ -1300,13 +1329,17 @@ class CollectionResult(Generic[_T]):
             self._validate_value(kind)
 
         timing = (self.started_at, self.finished_at, self.duration_seconds)
-        if all(value is None for value in timing):
+        present_count = 0
+        for value in timing:
+            if value is not None:
+                present_count += 1
+        if present_count == 0:
             if self.status not in (
                 CollectionStatus.UNAVAILABLE, CollectionStatus.UNSUPPORTED, CollectionStatus.NOT_COLLECTED,
             ):
                 raise ValueError("attempted operations require all timing fields")
         else:
-            if any(value is None for value in timing):
+            if present_count != 3:
                 raise ValueError("timing fields must be all present or all absent")
             if self.status in (CollectionStatus.UNSUPPORTED, CollectionStatus.NOT_COLLECTED):
                 raise ValueError("unperformed operations must not have timing fields")
@@ -1347,8 +1380,10 @@ def _validate_snapshot_section(result, operation_id, value_type, item_type=None)
     if result.value is not None:
         if not isinstance(result.value, value_type):
             raise ValueError("snapshot section has the wrong observation type")
-        if item_type is not None and not all(isinstance(item, item_type) for item in result.value):
-            raise ValueError("snapshot list contains the wrong observation type")
+        if item_type is not None:
+            for item in result.value:
+                if not isinstance(item, item_type):
+                    raise ValueError("snapshot list contains the wrong observation type")
 
 
 @dataclass
@@ -1443,7 +1478,10 @@ class DiagnosticSnapshot:
             for result in results:
                 if not isinstance(result, CollectionResult):
                     raise ValueError("snapshot target groups must contain CollectionResult objects")
-                operation_id = f"ping.{result.target}" if kind == "ping" else f"dns.addresses:{result.target}"
+                if kind == "ping":
+                    operation_id = f"ping.{result.target}"
+                else:
+                    operation_id = f"dns.addresses:{result.target}"
                 _validate_snapshot_section(result, operation_id, value_type)
                 if result.target in targets:
                     raise ValueError("snapshot target groups must not contain duplicate targets")

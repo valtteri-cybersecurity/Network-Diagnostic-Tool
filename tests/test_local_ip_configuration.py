@@ -9,6 +9,7 @@ import json
 import subprocess
 from dataclasses import replace
 from datetime import datetime, timezone
+from unittest.mock import Mock
 
 import pytest
 
@@ -117,7 +118,7 @@ def install_ip(monkeypatch, outcome):
 
 
 def collect(monkeypatch, outcome, **options):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     install_ip(monkeypatch, outcome)
     request = dict(LOCAL_ONLY)
     request.update(options)
@@ -156,13 +157,13 @@ def test_the_json_address_form_is_in_the_ip_policy():
     ["ip"],
 ])
 def test_other_ip_forms_are_rejected_before_resolution(arguments, monkeypatch, subprocess_run):
-    resolved = []
-    monkeypatch.setattr(command_runner, "_resolve_executable", lambda name: resolved.append(name))
+    resolve = Mock()
+    monkeypatch.setattr(command_runner, "_resolve_executable", resolve)
 
     with pytest.raises(ValidationError):
         command_runner.run_command(arguments)
 
-    assert resolved == []
+    resolve.assert_not_called()
     subprocess_run.assert_not_called()
 
 
@@ -184,8 +185,14 @@ def test_one_ipv4_address():
 def test_multiple_ipv4_addresses_keep_their_order():
     result = one_address_list([v4("192.0.2.10", 24), v4("198.51.100.7", 25), v4("203.0.113.1", 32)])
 
-    assert [item.address for item in result.addresses] == ["192.0.2.10", "198.51.100.7", "203.0.113.1"]
-    assert [item.prefix_length for item in result.addresses] == [24, 25, 32]
+    addresses = []
+    for item in result.addresses:
+        addresses.append(item.address)
+    assert addresses == ["192.0.2.10", "198.51.100.7", "203.0.113.1"]
+    prefix_lengths = []
+    for item in result.addresses:
+        prefix_lengths.append(item.prefix_length)
+    assert prefix_lengths == [24, 25, 32]
 
 
 def one_address_list(entries):
@@ -195,7 +202,10 @@ def one_address_list(entries):
 def test_ipv4_and_ipv6_on_one_interface():
     result = one_address_list([v4(), v6()])
 
-    assert [(item.family, item.address) for item in result.addresses] == [
+    pairs = []
+    for item in result.addresses:
+        pairs.append((item.family, item.address))
+    assert pairs == [
         (4, "192.0.2.10"), (6, "2001:db8::1"),
     ]
 
@@ -219,8 +229,14 @@ def test_ipv6_link_local_address():
 def test_loopback_addresses():
     result = one_address_list([v4("127.0.0.1", 8, scope="host"), v6("::1", 128, scope="host")])
 
-    assert [item.address for item in result.addresses] == ["127.0.0.1", "::1"]
-    assert [item.scope for item in result.addresses] == ["host", "host"]
+    addresses = []
+    for item in result.addresses:
+        addresses.append(item.address)
+    assert addresses == ["127.0.0.1", "::1"]
+    scopes = []
+    for item in result.addresses:
+        scopes.append(item.scope)
+    assert scopes == ["host", "host"]
 
 
 def test_interface_without_addresses_is_an_observation():
@@ -277,7 +293,10 @@ def test_valid_scopes_are_kept(scope):
 def test_addresses_are_normalized():
     result = one_address_list([v6("2001:0DB8:0000:0000:0000:0000:0000:0001"), v6("FE80::0001")])
 
-    assert [item.address for item in result.addresses] == ["2001:db8::1", "fe80::1"]
+    addresses = []
+    for item in result.addresses:
+        addresses.append(item.address)
+    assert addresses == ["2001:db8::1", "fe80::1"]
 
 
 def test_ipv4_mapped_ipv6_address_is_normalized_by_the_standard_library():
@@ -380,7 +399,10 @@ def test_unrecognized_families_are_counted_and_not_an_error():
 
     result = parse(entries).interfaces[0]
 
-    assert [item.address for item in result.addresses] == ["192.0.2.1"]
+    addresses = []
+    for item in result.addresses:
+        addresses.append(item.address)
+    assert addresses == ["192.0.2.1"]
     assert result.unrecognized_address_count == 4
     assert result.rejected_address_count == 0
 
@@ -392,15 +414,17 @@ def test_unrecognized_families_are_counted_and_not_an_error():
     "", "   ", "not json", "[", "[1,", "{'a': 1}", "[1] extra", "NaN garbage", "\x00", "[}",
 ])
 def test_invalid_json_raises_parsing_error(text):
-    with pytest.raises(ParsingError, match="Invalid JSON"):
+    with pytest.raises(ParsingError) as caught:
         parsers.parse_ip_address_json(text)
+    assert "Invalid JSON" in str(caught.value)
 
 
 def test_deeply_nested_json_raises_parsing_error_not_recursion_error():
     text = "[" * 100000 + "]" * 100000
 
-    with pytest.raises(ParsingError, match="Invalid JSON"):
+    with pytest.raises(ParsingError) as caught:
         parsers.parse_ip_address_json(text)
+    assert "Invalid JSON" in str(caught.value)
 
 
 @pytest.mark.parametrize("text", ["{}", '{"ifindex": 1}', "1", '"text"', "null", "true", "1.5"])
@@ -434,7 +458,10 @@ def test_invalid_interface_entries_are_rejected_and_counted(entry):
     configuration = parse([entry, interface(9, "good")])
 
     assert configuration.rejected_interface_count == 1
-    assert [item.interface_name for item in configuration.interfaces] == ["good"]
+    interface_names = []
+    for item in configuration.interfaces:
+        interface_names.append(item.interface_name)
+    assert interface_names == ["good"]
 
 
 @pytest.mark.parametrize("index", [
@@ -470,7 +497,10 @@ def test_duplicate_interface_index_rejects_the_later_entry():
         interface(2, "eth1"),
     ])
 
-    assert [item.interface_name for item in configuration.interfaces] == ["lo", "eth1"]
+    interface_names = []
+    for item in configuration.interfaces:
+        interface_names.append(item.interface_name)
+    assert interface_names == ["lo", "eth1"]
     assert configuration.rejected_interface_count == 1
 
 
@@ -495,7 +525,10 @@ def test_address_entries_without_a_string_family_are_rejected(entry):
 
     assert result.rejected_address_count == 1
     assert result.unrecognized_address_count == 0
-    assert [item.address for item in result.addresses] == ["192.0.2.9"]
+    addresses = []
+    for item in result.addresses:
+        addresses.append(item.address)
+    assert addresses == ["192.0.2.9"]
 
 
 @pytest.mark.parametrize("local", [
@@ -551,7 +584,10 @@ def test_missing_prefix_is_rejected():
 def test_ipv4_prefix_above_32_is_valid_for_ipv6_only():
     result = one_address_list([v4("192.0.2.1", 64), v6("2001:db8::1", 64)])
 
-    assert [item.address for item in result.addresses] == ["2001:db8::1"]
+    addresses = []
+    for item in result.addresses:
+        addresses.append(item.address)
+    assert addresses == ["2001:db8::1"]
     assert result.rejected_address_count == 1
 
 
@@ -571,7 +607,10 @@ def test_one_bad_address_does_not_hide_the_valid_ones():
         v4("192.0.2.1"), v4("bad"), v6("2001:db8::1"), v6("2001:db8::1", 500), v4("192.0.2.2"),
     ])
 
-    assert [item.address for item in result.addresses] == ["192.0.2.1", "2001:db8::1", "192.0.2.2"]
+    addresses = []
+    for item in result.addresses:
+        addresses.append(item.address)
+    assert addresses == ["192.0.2.1", "2001:db8::1", "192.0.2.2"]
     assert result.rejected_address_count == 2
 
 
@@ -597,7 +636,10 @@ def test_realistic_output_is_parsed_completely():
     configuration = parsers.parse_ip_address_json(REALISTIC_OUTPUT)
 
     assert configuration.rejected_interface_count == 0
-    assert [item.interface_name for item in configuration.interfaces] == ["lo", "enp3s0"]
+    interface_names = []
+    for item in configuration.interfaces:
+        interface_names.append(item.interface_name)
+    assert interface_names == ["lo", "enp3s0"]
     loopback, ethernet = configuration.interfaces
     assert loopback.interface_index == 1
     assert loopback.addresses == [
@@ -708,7 +750,7 @@ def test_runner_level_timeout_and_missing_ip_are_command_errors(monkeypatch, sub
 
 
 def test_default_request_does_not_collect_local_addresses(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     calls = install_ip(monkeypatch, REALISTIC_OUTPUT)
     request = dict(LOCAL_ONLY)
     request["include_local_addresses"] = False
@@ -722,7 +764,7 @@ def test_default_request_does_not_collect_local_addresses(monkeypatch):
 
 
 def test_the_include_flag_defaults_to_false(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     calls = install_ip(monkeypatch, REALISTIC_OUTPUT)
     request = dict(LOCAL_ONLY)
     del request["include_local_addresses"]
@@ -744,7 +786,7 @@ def test_the_include_flag_must_be_a_bool(flag, monkeypatch):
 
 
 def test_unsupported_platform_does_not_run_ip(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: False)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=False))
     calls = install_ip(monkeypatch, "[]")
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot(**LOCAL_ONLY)
@@ -875,7 +917,10 @@ def test_scope_id_with_a_control_character_never_corrupts_the_section(monkeypatc
 
     assert result.status is S.PARTIAL
     assert issue_pairs(result) == [("parsing_failed", "addresses")]
-    assert [item.address for item in result.value.interfaces[0].addresses] == ["192.0.2.1"]
+    addresses = []
+    for item in result.value.interfaces[0].addresses:
+        addresses.append(item.address)
+    assert addresses == ["192.0.2.1"]
 
 
 @pytest.mark.parametrize("scope_id", ["bad\x1b[0m", "a b", "a\nb", "-x", "a" * 40, "‮eth", "../x", "a/b"])
@@ -921,7 +966,7 @@ def test_error_text_never_reaches_the_snapshot(monkeypatch):
 
 
 def test_programming_errors_are_not_caught(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
 
     def broken(arguments, **options):
         raise KeyError("bug")
@@ -936,7 +981,7 @@ def test_programming_errors_are_not_caught(monkeypatch):
 
 
 def test_local_addresses_are_collected_after_sockets_and_before_pings(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     order = []
 
     def label(name, value):
@@ -989,7 +1034,7 @@ def install_clock(monkeypatch, command_cost):
     monkeypatch.setattr(command_runner, "_remaining_seconds", remaining)
     monkeypatch.setattr(command_runner, "_run_bounded", run)
     monkeypatch.setattr(diagnostic_service, "_monotonic", clock.monotonic)
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     return clock, started
 
 
@@ -1222,7 +1267,7 @@ def test_partial_result_with_another_issue_code_is_rejected():
 
 
 def test_snapshot_without_local_addresses_is_valid(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     snapshot = diagnostic_service.collect_diagnostic_snapshot(**dict(LOCAL_ONLY, include_local_addresses=False))
 
     old_style = replace(snapshot, local_addresses=None)
@@ -1331,14 +1376,17 @@ def test_v2_local_addresses_is_null_when_the_snapshot_has_none(monkeypatch):
 
 
 def test_v2_not_requested_section_is_exported_without_a_value(monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: True)
+    monkeypatch.setattr(diagnostic_service, "_is_linux", Mock(return_value=True))
     snapshot = diagnostic_service.collect_diagnostic_snapshot(**dict(LOCAL_ONLY, include_local_addresses=False))
 
     section = snapshot_to_dict(snapshot, schema_version=2)["local_addresses"]
 
     assert section["status"] == "not_collected"
     assert section["value"] is None
-    assert [item["code"] for item in section["issues"]] == ["not_requested"]
+    codes = []
+    for item in section["issues"]:
+        codes.append(item["code"])
+    assert codes == ["not_requested"]
 
 
 def test_v2_partial_result_is_exported_with_its_issue_and_counts(monkeypatch):
@@ -1347,7 +1395,10 @@ def test_v2_partial_result_is_exported_with_its_issue_and_counts(monkeypatch):
     section = snapshot_to_dict(collect(monkeypatch, text), schema_version=2)["local_addresses"]
 
     assert section["status"] == "partial"
-    assert sorted(item["field"] for item in section["issues"]) == ["addresses", "interfaces"]
+    fields = []
+    for item in section["issues"]:
+        fields.append(item["field"])
+    assert sorted(fields) == ["addresses", "interfaces"]
     assert section["value"]["rejected_interface_count"] == 1
     assert section["value"]["interfaces"][0]["rejected_address_count"] == 1
 
@@ -1357,7 +1408,10 @@ def test_v2_failed_result_has_no_value_and_a_controlled_issue(monkeypatch):
 
     assert section["status"] == "failed"
     assert section["value"] is None
-    assert [item["code"] for item in section["issues"]] == ["parsing_failed"]
+    codes = []
+    for item in section["issues"]:
+        codes.append(item["code"])
+    assert codes == ["parsing_failed"]
 
 
 def test_v2_export_is_strict_json_and_round_trips(monkeypatch):
@@ -1435,7 +1489,10 @@ def test_hostile_strings_in_rejected_entries_never_reach_the_export(monkeypatch)
     assert "‮" not in exported
     assert "evil" not in exported
     assert snapshot.local_addresses.status is S.PARTIAL
-    assert [item.interface_name for item in snapshot.local_addresses.value.interfaces] == ["eth0"]
+    interface_names = []
+    for item in snapshot.local_addresses.value.interfaces:
+        interface_names.append(item.interface_name)
+    assert interface_names == ["eth0"]
 
 
 @pytest.mark.parametrize("local", ["fe80::1%eth0", "fe80::1%a b", "fe80::1%"])
@@ -1447,7 +1504,10 @@ def test_collector_keeps_other_addresses_when_a_scope_id_address_is_rejected(loc
     assert result.status is S.PARTIAL
     assert issue_pairs(result) == [("parsing_failed", "addresses")]
     assert result.value.interfaces[0].rejected_address_count == 1
-    assert [item.address for item in result.value.interfaces[0].addresses] == ["192.0.2.1"]
+    addresses = []
+    for item in result.value.interfaces[0].addresses:
+        addresses.append(item.address)
+    assert addresses == ["192.0.2.1"]
 
 
 # --- Tech Lead additions: invalid legacy objects and PARTIAL issue codes ---------
@@ -1474,7 +1534,7 @@ def test_partial_issue_with_another_code_than_parsing_failed_is_rejected():
     ]),
 ])
 def test_invalid_legacy_objects_become_invalid_result(legacy, monkeypatch):
-    monkeypatch.setattr(diagnostic_service, "get_local_ip_configuration", lambda **options: legacy)
+    monkeypatch.setattr(diagnostic_service, "get_local_ip_configuration", Mock(return_value=legacy))
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot(
         ping_targets=(), address_hostnames=(), include_routing=False, include_interfaces=False,

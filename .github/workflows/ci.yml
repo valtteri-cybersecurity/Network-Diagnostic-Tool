@@ -196,7 +196,9 @@ jobs:
           print("Version:", metadata.version("network-diagnostic"))
           if site_packages not in location.parents:
               sys.exit(f"Package was not imported from the wheel installation in {site_packages}")
-          scripts = [entry.name for entry in metadata.entry_points(group="console_scripts")]
+          scripts = []
+          for entry in metadata.entry_points(group="console_scripts"):
+              scripts.append(entry.name)
           if "network-diagnostic" not in scripts:
               sys.exit("Console script network-diagnostic is not registered")
           EOF
