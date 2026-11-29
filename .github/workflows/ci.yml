@@ -212,10 +212,10 @@ jobs:
         run: |
           printf '5\n' | timeout 60 "$RUNNER_TEMP/wheel-venv/bin/network-diagnostic" > console-script.txt 2>&1
           cat console-script.txt
-          grep -q "Program closed." console-script.txt
+          grep -Fq "Program closed." console-script.txt
           printf '5\n' | timeout 60 "$RUNNER_TEMP/wheel-venv/bin/python" -m network_diagnostic > module-entry.txt 2>&1
           cat module-entry.txt
-          grep -q "Program closed." module-entry.txt
+          grep -Fq "Program closed." module-entry.txt
 
       - name: Run test suite against the installed wheel
         # A copy of the tests outside the repository uses only the installed package.
