@@ -6,7 +6,11 @@ __pycache__/
 **/.env.*
 .git/
 .claude/
+**/.claude/
 .codex/
+.mcp.json
+**/AGENTS.md
+CLAUDE.md
 .vscode/
 .idea/
 
@@ -24,3 +28,7 @@ venv/
 .coverage
 htmlcov/
 /docs/
+/reports/
+build/
+dist/
+*.egg-info/

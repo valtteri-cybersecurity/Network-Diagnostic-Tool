@@ -3,7 +3,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from network_diagnostic.core import command_runner
+from network_diagnostic.diagnostics.dns import collector as dns_collector
+from network_diagnostic.infrastructure import command_runner
 
 
 def pytest_configure(config):
@@ -51,3 +52,17 @@ def system_command(monkeypatch):
     command = Mock(side_effect=AssertionError("Real shell commands are forbidden"))
     monkeypatch.setattr(os, "system", command)
     return command
+
+
+@pytest.fixture
+def resolv_files(monkeypatch, tmp_path):
+    """A tmp resolv.conf path, an accepted link target and the patched constants."""
+    etc = tmp_path / "etc"
+    run = tmp_path / "run"
+    etc.mkdir()
+    run.mkdir()
+    path = etc / "resolv.conf"
+    target = run / "stub-resolv.conf"
+    monkeypatch.setattr(dns_collector, "RESOLV_CONF_PATH", str(path))
+    monkeypatch.setattr(dns_collector, "RESOLV_CONF_LINK_TARGETS", (str(target),))
+    return path, target

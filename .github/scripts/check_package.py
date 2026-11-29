@@ -14,13 +14,15 @@ from email.parser import Parser
 from pathlib import Path
 
 PACKAGE = "network_diagnostic"
-# Modules that must be present: the package markers, both entry points and the service layer.
+# Modules that must be present: the package markers, both entry points, the service layer,
+# the command runner and the snapshot collector.
 REQUIRED_FILES = (
     "network_diagnostic/__init__.py",
     "network_diagnostic/__main__.py",
     "network_diagnostic/diagnostic_service.py",
     "network_diagnostic/cli/main.py",
-    "network_diagnostic/core/command_runner.py",
+    "network_diagnostic/infrastructure/command_runner.py",
+    "network_diagnostic/snapshot/collector.py",
 )
 # Name parts that must never be packaged (agent instructions, local settings, plans, secrets).
 FORBIDDEN_PARTS = (
