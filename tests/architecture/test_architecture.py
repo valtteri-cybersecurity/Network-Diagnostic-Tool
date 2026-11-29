@@ -43,6 +43,7 @@ DIAGNOSTICS = "network_diagnostic.diagnostics"
 
 
 SNAPSHOT = "network_diagnostic.snapshot"
+ANALYSIS = "network_diagnostic.diagnostic_analysis"
 
 
 RUNNER = f"{INFRASTRUCTURE}.command_runner"
@@ -68,14 +69,14 @@ DOMAIN_FILES = {
 }
 
 
-PACKAGE_MARKERS = [PACKAGE, CLI, INFRASTRUCTURE, COMMON, DIAGNOSTICS, SNAPSHOT]
+PACKAGE_MARKERS = [PACKAGE, CLI, INFRASTRUCTURE, COMMON, DIAGNOSTICS, SNAPSHOT, ANALYSIS]
 
 
 for marker_domain in DOMAINS:
     PACKAGE_MARKERS.append(f"{DIAGNOSTICS}.{marker_domain}")
 
 
-ENGINE_PACKAGES = (INFRASTRUCTURE, COMMON, DIAGNOSTICS, SNAPSHOT)
+ENGINE_PACKAGES = (INFRASTRUCTURE, COMMON, DIAGNOSTICS, SNAPSHOT, ANALYSIS)
 
 
 UI_MODULES = [CLI, f"{CLI}.main", f"{CLI}.output", "network_diagnostic.__main__", "PySide6"]
@@ -206,6 +207,7 @@ def test_package_contains_expected_modules():
         DIAGNOSTICS,
         SNAPSHOT, f"{SNAPSHOT}.collector", f"{SNAPSHOT}.interpretation", f"{SNAPSHOT}.models",
         f"{SNAPSHOT}.section_validation", SERIALIZATION, f"{SNAPSHOT}.status",
+        ANALYSIS, f"{ANALYSIS}.models",
     }
     for domain, kinds in DOMAIN_FILES.items():
         expected.add(f"{DIAGNOSTICS}.{domain}")
@@ -564,6 +566,14 @@ def test_package_dependency_directions(name):
     if name.startswith(INFRASTRUCTURE) or name.startswith(COMMON):
         for module in imported:
             assert module.startswith(COMMON + "."), f"{name} imports {module}"
+    # The analysis engine sits above the snapshot: nothing below it may import it.
+    if not name.startswith(ANALYSIS):
+        for module in imported:
+            assert not module.startswith(ANALYSIS), f"{name} imports {module}"
+    # Phase 15.1: the analysis models depend only on the shared common modules.
+    if name.startswith(ANALYSIS + "."):
+        for module in imported:
+            assert module.startswith(COMMON + "."), f"{name} imports {module}"
     if name.startswith(DIAGNOSTICS + "."):
         for module in imported:
             assert not module.startswith(SNAPSHOT), f"{name} imports {module}"
@@ -718,6 +728,7 @@ MODEL_IMPORTS = {
     domain_module("sockets", "models"): {"dataclasses", "typing"},
     domain_module("system", "models"): {"dataclasses", f"{COMMON}.validation"},
     f"{SNAPSHOT}.status": {"enum"},
+    f"{ANALYSIS}.models": {"dataclasses", "enum", "math", "typing", "uuid", f"{COMMON}.validation"},
 }
 
 
