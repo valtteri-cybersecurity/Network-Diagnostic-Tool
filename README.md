@@ -127,7 +127,7 @@ Choose a numbered action from the menu:
 
 Each submenu includes a return option. Invalid selections prompt for another input. Press Ctrl+C to close the application.
 
-The current version uses predefined targets. To change them, edit the target definitions in `src/network_diagnostic/diagnostic_service.py` (DNS hostnames) and `src/network_diagnostic/core/ping.py` (ping targets).
+The current version uses predefined targets. To change them, edit the target definitions in `src/network_diagnostic/diagnostics/dns/collector.py` (DNS hostnames) and `src/network_diagnostic/diagnostics/icmp/collector.py` (ping targets).
 
 ## Error handling
 
@@ -150,53 +150,76 @@ src/network_diagnostic/
     __init__.py             Package marker (no import-time side effects)
     __main__.py             python -m network_diagnostic
     diagnostic_service.py   Application interface (service layer)
-    core/                   Diagnostic engine
+    infrastructure/         Hardened command execution and safe file reading
+    common/                 Exceptions, validation and helpers shared by several packages
+    diagnostics/            One package per diagnostic area: icmp, dns, interfaces,
+                            routing, sockets, system
+    snapshot/               Snapshot collection, models and JSON export
     cli/                    Command-line interface
-tests/                      Tests and command-output fixtures
+tests/
+    unit/                   Unit tests, organized like the package
+    integration/            Tests that combine several layers, and real local processes
+    architecture/           Dependency, security and coding-standard rules
+    fixtures/               Command-output and os-release fixtures
 ```
 
 | Module (`network_diagnostic.`) | Responsibility |
 | --- | --- |
 | `cli.main` | Menu navigation, user choices, error display, and the `run()` entry point |
 | `cli.output` | Menus, reports, error messages, and screen output |
-| `diagnostic_service` | UI-independent application interface that coordinates the engine |
-| `core.command_runner` | Safe command execution, timeouts, and execution timing |
-| `core.exceptions` | Shared diagnostic, validation, parsing, and command exceptions |
-| `core.validation` | Input validation before commands are executed |
-| `core.parsers` | Pure, validating parsers for ping, DNS, and network command output |
-| `core.models` | Typed command, diagnostic, socket, interface, and analysis data models |
-| `core.network` | Network data collection |
-| `core.system_info` | Bounded local Linux system information and safe resolver file reads |
-| `core.ping` | UI-independent ping execution and analysis coordination |
-| `core.dns` | Hostname resolution, address lookups, and DNS measurements |
-| `core.analysis` | Socket filtering, service-name suggestions, and measurement classifications |
-| `core.snapshot_serialization` | Allowlist-based conversion of a `DiagnosticSnapshot` to JSON-compatible data |
+| `diagnostic_service` | UI-independent application interface; delegates to the packages below |
+| `infrastructure.command_runner` | Safe command execution, timeouts, execution timing, and `CommandResult` |
+| `infrastructure.file_reader` | Bounded reads of small local files without following unexpected links |
+| `common.exceptions` | Shared diagnostic, validation, parsing, and command exceptions and their error codes |
+| `common.validation` | Input validation before commands are executed and ASCII character rules |
+| `common.models` | `ExecutionStatus`, shared by the ping and DNS results |
+| `common.parsing` | Bounded number parsing shared by the parsers |
+| `common.deadline` | Passing the optional snapshot deadline to an operation |
+| `diagnostics.<area>.collector` | Runs the commands or file reads of one area and builds its results |
+| `diagnostics.<area>.parser` | Pure, validating parsers for the area's command output |
+| `diagnostics.<area>.models` | Typed result models of the area |
+| `diagnostics.<area>.analysis` | Classifications of the area's measurements (icmp, dns, sockets) |
+| `snapshot.collector` | Coordinates the collectors under one shared time budget |
+| `snapshot.interpretation` | Turns diagnostic results into detached snapshot section results |
+| `snapshot.models` | `DiagnosticSnapshot`, `CollectionResult` and `CollectionIssue` |
+| `snapshot.status` | Collection statuses, issue codes and section field names |
+| `snapshot.section_validation` | Validation of the value stored in each snapshot section |
+| `snapshot.serialization` | Allowlist-based conversion of a `DiagnosticSnapshot` to JSON-compatible data |
+
+The diagnostic areas are `icmp` (ping), `dns` (queries, latency, address lookups and the
+resolver configuration), `interfaces` (NetworkManager status, local addresses and interface
+statistics), `routing` (default route, gateway and hostname), `sockets` (listening sockets and
+service suggestions) and `system` (os-release and kernel information).
 
 All imports are absolute package imports such as
-`from network_diagnostic.core.models import PingResult`. Module names below refer to
-these modules; `main.py` and `output.py` are in `cli/`, the engine modules in `core/`.
+`from network_diagnostic.diagnostics.icmp.models import PingResult`. Phase 14C.10 replaced the
+earlier `network_diagnostic.core` package; its import paths no longer exist.
 
-The diagnostic engine (`network_diagnostic.core`) consists of `ping`, `dns`, `network`, `analysis`, `parsers`,
-`models`, `exceptions`, `validation`, `command_runner`, `system_info`, and `snapshot_serialization`. It executes commands, parses their output,
-builds result models, and classifies measurements. It never prints, prompts,
-clears the screen, or imports `main` or `output`. Importing modules runs no commands.
+The engine packages (`infrastructure`, `common`, `diagnostics`, `snapshot`) execute
+commands, parse their output, build result models, classify measurements and collect
+snapshots. They never print, prompt, clear the screen, or import the CLI. Importing
+modules runs no commands.
 
 `main.py` owns input, navigation, diagnostic selection, and expected-error handling.
 It calls only `diagnostic_service` and forwards the results to `output.py`, which only renders supplied data and
 analyses. Output functions return no analysis data and do not modify result models
 or run diagnostics. All print calls and terminal clearing remain in `output.py`.
 
-Dependencies flow from CLI to service layer to engine: `main` calls
-`diagnostic_service` and `output`; `diagnostic_service` calls `ping`, `dns`, `network`,
-`parsers`, `analysis`, and `validation` but never `main`, `output`, or `subprocess`;
-`output` uses only the shared models and standard-library formatting.
-`ping` uses `network`, `analysis`, `parsers`, and the command runner; `dns` and `network`
-use `parsers` and the runner; `analysis` uses models and `parsers.parse_port()`.
-`ping`, `dns`, `network`,
-`parsers`, and the runner use `validation`, which depends only on shared exceptions.
-`parsers` uses models, shared exceptions, and `validation` only. The runner uses
-models and shared exceptions. `models` uses shared exceptions and `validation` to check snapshot values;
-`snapshot_serialization` uses only `models`.
+Dependencies flow from the CLI to the service layer to the engine packages:
+
+- `cli.main` calls `diagnostic_service` and `cli.output`; `cli.output` uses only result
+  models, `snapshot.status` and standard-library formatting.
+- `diagnostic_service` calls the area collectors, `diagnostics.dns.analysis` and
+  `snapshot.collector`, but never the CLI, the command runner, parsers or `subprocess`.
+- `snapshot.collector` coordinates the collectors; the other snapshot modules use only
+  models, `snapshot.status` and `common`.
+- A collector uses its own parser, models and analysis, the command runner or the file
+  reader, and `common`. The only dependency between areas is the gateway ping, which reads
+  the default route (`icmp.collector` uses `routing.collector` and `routing.parser`).
+- Parsers, models and analysis never use a collector or the infrastructure; models depend
+  only on `common`.
+- `infrastructure` and `common` depend on nothing above them.
+
 There are no engine-to-service, engine-to-CLI, or circular dependencies. A future GUI
 can call the same service functions and render the same results without CLI imports.
 
@@ -205,12 +228,12 @@ can call the same service functions and render the same results without CLI impo
 `network_diagnostic.diagnostic_service` is the application interface for the CLI,
 a future GUI, and direct Python use. It consists of plain synchronous functions without
 state, so a GUI can call them from a worker thread. They never print or prompt and return
-dataclasses from `network_diagnostic.core.models`. Exceptions are defined in
-`network_diagnostic.core.exceptions`.
+dataclasses from the `models` modules of `network_diagnostic.diagnostics` and
+`network_diagnostic.snapshot`. Exceptions are defined in `network_diagnostic.common.exceptions`.
 
 ```python
 from network_diagnostic.diagnostic_service import run_ping_diagnostic
-from network_diagnostic.core.models import ExecutionStatus
+from network_diagnostic.common.models import ExecutionStatus
 
 result = run_ping_diagnostic("internet")
 if result.execution_status is ExecutionStatus.COMPLETED:
@@ -297,7 +320,7 @@ Error contract:
 ### Structured error codes
 
 The code of an expected error is derived once from its exception class by
-`core.exceptions.diagnostic_error_code()`, never from the error text. The most specific
+`common.exceptions.diagnostic_error_code()`, never from the error text. The most specific
 class wins (for example `CommandUntrustedError` before `CommandNotFoundError`).
 
 | Code | Source | Snapshot status | Schema 1 code |
@@ -336,7 +359,7 @@ which resolver, link, or name failed.
   network problem. IPv4-mapped addresses in `ahostsv6` output are skipped.
 - A failed family has `addresses=None` and an `error_code`. Malformed output (a line
   without a valid address of the requested version) fails that family with
-  `parsing_failed`, even when other lines are valid. The legacy `dns.ipv_check()` and
+  `parsing_failed`, even when other lines are valid. The legacy `diagnostics.dns.collector.ipv_check()` and
   `parse_getent_addresses()` keep their earlier lenient, all-or-nothing behavior.
 - `ipv4_addresses` and `ipv6_addresses` contain the addresses of the completed families,
   so IPv4 addresses are kept when IPv6 fails and vice versa.
@@ -351,7 +374,7 @@ families give no value, two fielded issues, and `TIMEOUT` (both timed out),
 
 ## Diagnostic snapshot
 
-A `DiagnosticSnapshot` (`network_diagnostic.core.models`) records the observations of
+A `DiagnosticSnapshot` (`network_diagnostic.snapshot.models`) records the observations of
 one collection run: routing, interfaces, listening sockets, pings, the DNS query, the
 DNS response time, and address lookups. It holds measured observations only; it does
 not classify problems or suggest repairs. A future Analysis Engine can refer to a
@@ -359,7 +382,7 @@ snapshot by `snapshot_id` and to each operation by its `operation_id`.
 
 ```python
 from network_diagnostic.diagnostic_service import collect_diagnostic_snapshot
-from network_diagnostic.core.snapshot_serialization import snapshot_to_dict
+from network_diagnostic.snapshot.serialization import snapshot_to_dict
 
 # Local collection only: no pings, no DNS lookups.
 snapshot = collect_diagnostic_snapshot(
@@ -715,7 +738,7 @@ Privacy and output safety:
 
 ## Command execution
 
-Network, DNS, and ping diagnostics use the UI-independent `command_runner`.
+Network, DNS, and ping diagnostics use the UI-independent `infrastructure.command_runner`.
 `run_command(arguments, allowed_codes=(0,), timeout=10)` runs one allowed command
 without a shell and returns `CommandResult` with `arguments` (a copy of the caller's
 list), `stdout`, `stderr`, `return_code`, and `duration_seconds` measured with
@@ -857,7 +880,7 @@ the diagnostic snapshot does not.
 
 ## Input validation
 
-`validation.py` provides validators that return `None` for an accepted value and
+`common/validation.py` provides validators that return `None` for an accepted value and
 raise `ValidationError(DiagnosticError)` otherwise. They never modify the value.
 `ValidationError` is not a `CommandError`: no command was executed.
 
@@ -884,7 +907,7 @@ Validation happens immediately before each command: `dns_run()`, `ipv_check()`,
 `lookup_addresses()`, and `dns_latency()` validate the host; `dns_latency()` passes it to dig after `-q`.
 Ping validates its target, and the gateway read from the routing table must be an
 IPv4 address. `get_ip()` runs `ip ... addr show dev` only with an interface name
-that the route parser has validated. Command output is validated by `parsers.py`
+that the route parser has validated. Command output is validated by the area parsers (`parser.py`)
 (see [Output parsing](#output-parsing)).
 
 The interface name rule is conservative: Linux allows some longer-looking or
@@ -905,7 +928,7 @@ interactive terminal with a supported `TERM` family. It starts no external proce
 
 ## Diagnostic results
 
-Diagnostics return simple dataclasses from `models.py`. `ExecutionStatus`
+Diagnostics return simple dataclasses from the area `models.py` modules. `ExecutionStatus`
 separates technical execution (`COMPLETED`, `FAILED`, or `TIMEOUT`) from the
 observed network condition. A completed measurement does not establish internet
 access, and type hints do not perform runtime validation.
@@ -933,7 +956,7 @@ access, and type hints do not perform runtime validation.
   a service that uses only UDP or only TCP (for example DHCP or SSH) is not
   suggested for the other protocol.
 - `LatencyAnalysis` retains the DNS latency classification's existing measurement
-  and status together. Analysis remains in `analysis.py`, outside the data models.
+  and status together. Analysis remains in the area `analysis.py` modules, outside the data models.
   The service layer stores it in `DnsLatencyResult.latency_analysis` only when a
   latency was measured.
 - `ListeningPortReport` and `RoutingSnapshot` combine the results of several engine
@@ -954,8 +977,8 @@ text; it does not classify packet-loss values itself.
 Call the public function directly from Python without importing the CLI:
 
 ```python
-from network_diagnostic.core.ping import run_ping_diagnostic
-from network_diagnostic.core.models import ExecutionStatus
+from network_diagnostic.diagnostics.icmp.collector import run_ping_diagnostic
+from network_diagnostic.common.models import ExecutionStatus
 
 result = run_ping_diagnostic("localhost")
 if result.execution_status is ExecutionStatus.COMPLETED:
@@ -969,10 +992,10 @@ else:
 The call itself produces no terminal output and asks for no input. It executes
 one normal three-packet ping; the same interface can supply a GUI. Supported target
 keys remain `localhost`, `gateway`, `internet`, and `google.com`. `ping_target()`
-and `parsers.parse_ping_statistics()` provide measurements without the additional analyses.
+and `diagnostics.icmp.parser.parse_ping_statistics()` provide measurements without the additional analyses.
 DNS uses `dns_query()`, `dns_latency()`, and `lookup_addresses()` (legacy:
 `ipv_check()`) for structured results;
-network collection/parsing and `analysis` functions can likewise be called directly.
+the collectors, parsers and `analysis` modules of the other areas can likewise be called directly.
 
 DNS and network command failures continue to raise shared `CommandError`
 subclasses for the caller to handle. DNS result models describe returned data;
@@ -982,7 +1005,7 @@ while a known DNS response code can be completed even when timing or answer-coun
 information is unavailable.
 
 Routing remains based on the current text output from `ip`; no route model is
-introduced. `parsers.select_default_route()` selects the single IPv4 default route
+introduced. `diagnostics.routing.parser.select_default_route()` selects the single IPv4 default route
 the kernel prefers (lowest metric, missing metric = 0, first route on a tie, routes
 marked `dead` skipped). The interface, IPv4 address, and gateway are all read from that
 route. A selected default route without `dev`, such as a multipath route with indented
@@ -993,7 +1016,7 @@ has no gateway (for example, a point-to-point link).
 
 ## Output parsing
 
-`parsers.py` turns command output into validated values and result models. Parsers
+The area parsers (`diagnostics/<area>/parser.py`) turn command output into validated values and result models. Parsers
 are pure functions: they run no commands, use no network, print nothing, ask for no
 input, and change no external state. Malformed, contradictory, or implausible output
 raises `ParsingError(DiagnosticError)`. A missing optional measurement stays `None`
@@ -1078,7 +1101,7 @@ use `validation.has_only_characters` instead of `str.isdigit()` or `str.isalnum(
 also accept non-ASCII characters. Tests check error messages with plain string
 comparisons and use `unittest.mock.Mock(return_value=...)` instead of lambdas.
 
-`tests/test_architecture.py` enforces these rules with the `ast` module and reports the
+`tests/architecture/test_architecture.py` enforces these rules with the `ast` module and reports the
 file, line, and rule of every violation. The check is static: it does not see names built
 at run time, and it does not inspect the standard library or other dependencies, which
 may use regular expressions internally.
@@ -1153,18 +1176,18 @@ fixtures fail immediately if a test attempts an unmocked system command. Menu
 tests use finite input sequences, and date-dependent output uses a fixed clock.
 Architecture tests import a fresh engine with CLI modules unavailable and verify
 silent ping success, complete packet loss, technical failure, and timeout handling.
-They also check that `parsers.py` imports only models, exceptions, validation, and
+They also check that each area parser imports only its own models, the shared `common` modules and
 standard-library modules and runs without commands, input, or output, that the
 package has no circular imports, and that importing any package module runs no
 commands and produces no output. Architecture tests read the module sources from the
 installed package. Parser tests in
-`tests/test_parsers.py` call the parsers directly with realistic output, without
+`tests/unit/diagnostics/<area>/` call the parsers directly with realistic output, without
 subprocess mocks.
 Report tests check that rendering neither mutates data nor executes commands.
-Service layer tests in `tests/test_diagnostic_service.py` mock engine functions in the
-`diagnostic_service` namespace and also run a few end-to-end cases through mocked
-subprocess calls. Architecture tests check that the service layer imports only engine
-modules, never prints, prompts, or starts processes, and that neither the engine
+Service layer tests in `tests/unit/test_diagnostic_service.py` and snapshot tests in
+`tests/unit/snapshot/` mock collector functions in the namespace that calls them and also
+run a few end-to-end cases through mocked subprocess calls. Architecture tests check that
+the service layer imports only collectors, models, analysis, the snapshot collector and `common`, never prints, prompts, or starts processes, and that neither the engine
 imports the service layer nor the CLI imports engine modules directly.
 Coding-standard tests parse every package, test, and CI helper script and fail on the
 constructs listed in [Coding standards](#coding-standards).

@@ -19,14 +19,13 @@ tiedoston lopussa.
 - Toiminnallinen vastaavuus todennettiin ajamalla uusi testisarja lähtöcommitin
   tuotantokoodia vastaan (kaikki käyttäytymistestit läpäisivät) sekä noin 120 000 syötteen
   erotestillä vanhaa ja uutta toteutusta vastaan. Uusia toiminnallisia virheitä ei löytynyt.
-- Pysyvä valvonta: `tests/test_architecture.py`:n AST-tyylitestit. Rajoitus: staattinen
+- Pysyvä valvonta: `tests/architecture/test_architecture.py`:n AST-tyylitestit. Rajoitus: staattinen
   tarkistus ei näe ajonaikaisesti muodostettuja nimiä (esimerkiksi `getattr` tai
   merkkijonoista koottu moduulinimi) eikä tarkista standardikirjaston tai riippuvuuksien
   sisäistä regexin käyttöä (esimerkiksi `fnmatch`/`Path.glob` testeissä), mikä on sallittua.
 - Asennetun wheelin testikopiossa ei ole `.github/scripts`-hakemistoa, joten apuskriptit
   tarkistetaan vain repositoriossa ajettaessa (tavallinen ja coverage-CI-ajo).
 - Paikallisesti oli saatavilla vain Python 3.12; 3.11, 3.13 ja 3.14 todennetaan etä-CI:ssä.
-  Raportti: paikallinen `docs/reports/phase-14c.8-python-simplicity-refactoring.md`.
 
 ## Vaihe 14C.7: CI-korjaukset ja hyväksyntä
 
@@ -46,14 +45,13 @@ tiedoston lopussa.
   omaan os-viittaukseen. Pytestin ja muiden moduulien kello tai tiedostometadata
   eivät enää vaihdu niiden mukana.
 - Kaikki 12 kokonaisuutta on toteutettu; yhteiskäyttö ja paikallinen pyyntö
-  testataan tiedostossa `test_collection_acceptance.py`. Oletusvalinnat säilyvät.
+  testataan tiedostossa `tests/integration/test_collection_acceptance.py`. Oletusvalinnat säilyvät.
 - Järjestelmätieto on tarkoituksella vain Python-mallissa, myös v2-viennin ulkopuolella
   (14C.2:n dokumentoitu päätös). Analyysimoottorin on käytettävä muistimallia;
   vientiin lisääminen vaatii erillisen skeema- ja tietosuojapäätöksen.
 - Paikallinen tekninen hyväksyntä ei hyväksy etä-CI:tä. Korjauscommitin vihreä
   Python 3.11–3.14 -ajo sekä Ubuntu 24.04:n ja Debian 13:n todellinen hyväksyntä
-  ovat vielä pakollisia. Tarkat tulokset: paikallinen
-  `docs/reports/phase-14c.7-collection-layer-acceptance.md`.
+  ovat vielä pakollisia.
 
 ## Korjattu (vaihe 13): Virheellinen tavu komentotulosteessa kaatoi ohjelman (P2)
 
@@ -238,7 +236,7 @@ ja palauttaa mittaukset sekä analyysit `PingResult`-oliossa. Main välittää o
 Output-moduulille, joka esittää valmiit tiedot muuttamatta niitä. Pakettihävikin
 luokittelu kuuluu nyt Analysis-moduuliin, ja selitystekstit jäävät käyttöliittymään.
 Tietomallien tyyppivihjeet eivät validoi mittausarvoja ajon aikana. Vaiheesta 9 lähtien
-komentotulosteet validoidaan `parsers.py`-moduulissa ennen tietomallien muodostamista.
+komentotulosteet validoidaan alueiden `parser.py`-moduuleissa ennen tietomallien muodostamista.
 Itse muodostetut mallit (esim. GUI:sta) eivät kulje parserien kautta.
 
 Vaiheen 11 rajaukset (Service Layer):
@@ -320,8 +318,7 @@ Vaiheen 13 rajaukset:
   (Workers & Application State).
 - `cli/main.py`:n neljä kattamatonta haaraa (90->72, 112->95, 115->35, 138->116) ovat
   saavuttamattomia: `read_menu_choice(n)` palauttaa vain arvot 1..n, ja jokainen käsitellään.
-- Todellisen Linux-ympäristön hyväksyntätestaus puuttuu edelleen; ohje:
-  `docs/testing/manual-acceptance-tests.md` (paikallinen, ei versionhallinnassa).
+- Todellisen Linux-ympäristön hyväksyntätestaus puuttuu edelleen.
 
 Vaiheen 14 rajaukset (Diagnostic Snapshot ja sarjoitus):
 
@@ -414,8 +411,7 @@ Vaiheen 14C.1 havainnot:
 - Snapshotin järjestelmätieto on opt-in ja vain Python-mallissa. v1 JSON ei
   sisällä uutta kenttää. Hostname on mahdollisesti tunnistava tieto.
 - Snapshotin muiden osien virhesyy ja IPv4/IPv6-osatulokset on toteutettu vaiheessa
-  14C.2; kokonaisaikabudjetti on toteutettu vaiheessa 14C.3. Paikallinen suunnitelma on
-  `docs/plans/phase-14c.1-snapshot-follow-up.md`.
+  14C.2; kokonaisaikabudjetti on toteutettu vaiheessa 14C.3.
 - Aito järjestelmätietojen vertailu tehtiin Linux Mint 22.3:ssa. Ubuntu, Debian,
   Fedora ja Rocky Linux tarkistettiin tässä vaiheessa vain testifixtureilla.
   Docker-toimivuustestiä ei ajettu.
@@ -548,7 +544,7 @@ Vaiheen 14C.6 rajaukset (Interface Statistics):
 - Todellinen vertailu tehtiin vain sandboxin loopback-liitännällä suoraan `ip`-komennolla;
   Runnerin kautta komento hylättiin (`command_untrusted`).
 
-Suunnitellut käsittelyvaiheet (roadmap `docs/plans/project-roadmap.md`, paikallinen):
+Suunnitellut käsittelyvaiheet:
 
 | Avoin rajoite | Vaihe |
 |---|---|

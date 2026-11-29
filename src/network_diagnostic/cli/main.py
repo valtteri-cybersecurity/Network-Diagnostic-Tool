@@ -1,7 +1,7 @@
 from network_diagnostic import diagnostic_service
 from network_diagnostic.cli import output
 
-from network_diagnostic.core.exceptions import DiagnosticError
+from network_diagnostic.common.exceptions import DiagnosticError
 
 
 def read_menu_choice(max_choice):

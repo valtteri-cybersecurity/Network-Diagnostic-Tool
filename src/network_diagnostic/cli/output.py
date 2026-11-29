@@ -3,11 +3,14 @@ import sys
 from datetime import datetime
 from typing import Optional
 
-from network_diagnostic.core.models import (
-    COLLECTION_ISSUE_MESSAGES, AddressFamilyResult, DnsAddressResult, DnsLatencyResult, DnsQueryResult,
-    ExecutionStatus,
-    LatencyAnalysis, ListeningSocket, NetworkInterface, PacketLossStatus, PingResult, ServiceInfo, SocketCounts,
+from network_diagnostic.common.models import ExecutionStatus
+from network_diagnostic.diagnostics.dns.models import (
+    AddressFamilyResult, DnsAddressResult, DnsLatencyResult, DnsQueryResult, LatencyAnalysis,
 )
+from network_diagnostic.diagnostics.icmp.models import PacketLossStatus, PingResult
+from network_diagnostic.diagnostics.interfaces.models import NetworkInterface
+from network_diagnostic.diagnostics.sockets.models import ListeningSocket, ServiceInfo, SocketCounts
+from network_diagnostic.snapshot.status import COLLECTION_ISSUE_MESSAGES
 
 
 MENU_WIDTH = 60
