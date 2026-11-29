@@ -35,7 +35,7 @@ def test_validation_error_is_diagnostic_error_but_not_command_or_value_error():
     "xn--bcher-kva.example", "my-host.example", "host1.example", "1host.example",
     "a" * 63 + ".example", "8.8.8.8", "127.0.0.1", "0.0.0.0", "255.255.255.255",
     "::1", "2001:db8::1", "::ffff:192.0.2.1", "FE80::1", "0xdeadbeef.example",
-    "3com", "abc.0x7f", "example.123",
+    "3com", "abc.0x7f", "example.123", "0x.example",
 ])
 def test_validate_host_accepts_hostnames_and_ip_literals(value):
     assert validate_host(value) is None
@@ -81,8 +81,9 @@ def test_validate_host_rejects_option_like_and_injection_values(value):
 
 @pytest.mark.parametrize("value", [None, 1, 8.8, b"example.com", ["example.com"]])
 def test_validate_host_rejects_wrong_types(value):
-    with pytest.raises(ValidationError, match="host must be a string"):
+    with pytest.raises(ValidationError) as caught:
         validate_host(value)
+    assert "host must be a string" in str(caught.value)
 
 
 @pytest.mark.parametrize("value", ["0.0.0.0", "192.0.2.1", "10.0.0.254", "255.255.255.255"])
@@ -102,8 +103,9 @@ def test_validate_ipv4_address_rejects_invalid_addresses(value):
 
 @pytest.mark.parametrize("value", [None, 3232235521, b"192.0.2.1"])
 def test_validate_ipv4_address_rejects_wrong_types(value):
-    with pytest.raises(ValidationError, match="IPv4 address must be a string"):
+    with pytest.raises(ValidationError) as caught:
         validate_ipv4_address(value)
+    assert "IPv4 address must be a string" in str(caught.value)
 
 
 @pytest.mark.parametrize("value", [
@@ -125,8 +127,9 @@ def test_validate_interface_name_rejects_invalid_names(value):
 
 @pytest.mark.parametrize("value", [None, 0, b"eth0"])
 def test_validate_interface_name_rejects_wrong_types(value):
-    with pytest.raises(ValidationError, match="interface name must be a string"):
+    with pytest.raises(ValidationError) as caught:
         validate_interface_name(value)
+    assert "interface name must be a string" in str(caught.value)
 
 
 @pytest.mark.parametrize("arguments", [
@@ -144,24 +147,31 @@ def test_validate_command_arguments_accepts_string_lists_with_command_name(argum
     "hostname", ("hostname",), [], [1], [""], None, ["ping", None], ["ping", b"-c"],
 ])
 def test_validate_command_arguments_rejects_invalid_lists(arguments):
-    with pytest.raises(ValidationError, match="arguments must be a non-empty list"):
+    with pytest.raises(ValidationError) as caught:
         validate_command_arguments(arguments)
+    assert "arguments must be a non-empty list" in str(caught.value)
 
 
 @pytest.mark.parametrize("arguments", [["ping\0"], ["ping", "127.0.0.1\0"], ["ping", "\0"]])
 def test_validate_command_arguments_rejects_nul_characters(arguments):
-    with pytest.raises(ValidationError, match="arguments must not contain NUL"):
+    with pytest.raises(ValidationError) as caught:
         validate_command_arguments(arguments)
+    assert "arguments must not contain NUL" in str(caught.value)
 
 
-CONTROL_CHARACTERS = [chr(code) for code in range(1, 32)] + ["\x7f"]
+CONTROL_CHARACTERS = []
+CONTROL_CHARACTER_IDS = []
+for code in list(range(1, 32)) + [0x7F]:
+    CONTROL_CHARACTERS.append(chr(code))
+    CONTROL_CHARACTER_IDS.append(f"U+{code:04X}")
 
 
-@pytest.mark.parametrize("character", CONTROL_CHARACTERS, ids=lambda c: f"U+{ord(c):04X}")
+@pytest.mark.parametrize("character", CONTROL_CHARACTERS, ids=CONTROL_CHARACTER_IDS)
 def test_validate_command_arguments_rejects_every_control_character(character):
     for arguments in ([f"ping{character}"], ["ping", f"127.0.0.1{character}"], ["ping", f"{character}"]):
-        with pytest.raises(ValidationError, match="arguments must not contain control characters"):
+        with pytest.raises(ValidationError) as caught:
             validate_command_arguments(arguments)
+        assert "arguments must not contain control characters" in str(caught.value)
 
 
 def test_validate_command_arguments_keeps_spaces_empty_arguments_and_non_ascii_text():
@@ -171,18 +181,21 @@ def test_validate_command_arguments_keeps_spaces_empty_arguments_and_non_ascii_t
 def test_validate_command_arguments_enforces_count_boundary():
     assert validate_command_arguments(["ping"] * MAX_ARGUMENTS) is None
 
-    with pytest.raises(ValidationError, match="at most"):
+    with pytest.raises(ValidationError) as caught:
         validate_command_arguments(["ping"] * (MAX_ARGUMENTS + 1))
+    assert "at most" in str(caught.value)
 
 
 def test_validate_command_arguments_enforces_length_boundary_for_every_item():
     assert validate_command_arguments(["ping", "a" * MAX_ARGUMENT_LENGTH]) is None
     assert validate_command_arguments(["a" * MAX_ARGUMENT_LENGTH]) is None
 
-    with pytest.raises(ValidationError, match="characters long"):
+    with pytest.raises(ValidationError) as caught:
         validate_command_arguments(["ping", "a" * (MAX_ARGUMENT_LENGTH + 1)])
-    with pytest.raises(ValidationError, match="characters long"):
+    assert "characters long" in str(caught.value)
+    with pytest.raises(ValidationError) as caught:
         validate_command_arguments(["a" * (MAX_ARGUMENT_LENGTH + 1)])
+    assert "characters long" in str(caught.value)
 
 
 @pytest.mark.parametrize("timeout", [10, 0.5, 3, 1e-9, 60, 60.0])
@@ -194,27 +207,31 @@ def test_validate_timeout_accepts_finite_positive_numbers(timeout):
     None, 0, 0.0, -1, -0.5, float("inf"), float("-inf"), float("nan"), "10", True, False,
 ])
 def test_validate_timeout_rejects_invalid_values(timeout):
-    with pytest.raises(ValidationError, match="timeout must be"):
+    with pytest.raises(ValidationError) as caught:
         validate_timeout(timeout)
+    assert "timeout must be" in str(caught.value)
 
 
 def test_validate_timeout_rejects_huge_integer_without_overflow_error():
-    with pytest.raises(ValidationError, match="timeout must be"):
+    with pytest.raises(ValidationError) as caught:
         validate_timeout(10 ** 400)
+    assert "timeout must be" in str(caught.value)
 
 
 @pytest.mark.parametrize("value", [
-    "0x7f", "0X7F.1", "0x7f.0.0.1", "0x7f000001", "1.0x2.3.4", "0x7f.1.", "017.0.0.1",
+    "0x7f", "0X7F.1", "0x7f.0.0.1", "0x7f000001", "1.0x2.3.4", "0x7f.1.", "017.0.0.1", "0x", "0X.1",
 ])
 def test_validate_host_rejects_alternative_numeric_ipv4_forms(value):
-    with pytest.raises(ValidationError, match="Invalid host"):
+    with pytest.raises(ValidationError) as caught:
         validate_host(value)
+    assert "Invalid host" in str(caught.value)
 
 
 @pytest.mark.parametrize("timeout", [60.000001, 61, 1e7, 10 ** 8, 1e300, 10 ** 400])
 def test_validate_timeout_rejects_values_above_maximum(timeout):
-    with pytest.raises(ValidationError, match="timeout must be"):
+    with pytest.raises(ValidationError) as caught:
         validate_timeout(timeout)
+    assert "timeout must be" in str(caught.value)
 
 
 @pytest.mark.parametrize("validator, value, expected", [

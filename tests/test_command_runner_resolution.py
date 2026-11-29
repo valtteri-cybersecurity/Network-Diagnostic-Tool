@@ -29,8 +29,10 @@ def isolated_os(monkeypatch):
 
 def make_directory(path, mode=0o755):
     """Create path; every new directory below it gets mode 0o755 regardless of the umask."""
-    missing = [path, *path.parents]
-    missing = [directory for directory in missing if not directory.exists()]
+    missing = []
+    for directory in [path, *path.parents]:
+        if not directory.exists():
+            missing.append(directory)
     path.mkdir(parents=True, exist_ok=True)
     for directory in missing:
         directory.chmod(0o755)
@@ -52,8 +54,11 @@ def root(tmp_path):
 
 def resolve(tmp_path, directories, name="ip", **options):
     options.setdefault("trusted_uids", (OWN_UID,))
+    directory_texts = []
+    for directory in directories:
+        directory_texts.append(str(directory))
     return command_runner.resolve_trusted_executable(
-        name, tuple(str(directory) for directory in directories), stop_at=str(tmp_path), **options,
+        name, tuple(directory_texts), stop_at=str(tmp_path), **options,
     )
 
 
@@ -93,8 +98,9 @@ def test_rejects_group_or_world_writable_file(tmp_path, root, mode):
     binaries = make_directory(root / "bin")
     make_executable(binaries, mode=mode)
 
-    with pytest.raises(CommandUntrustedError, match="^Refusing to run ip: ") as caught:
+    with pytest.raises(CommandUntrustedError) as caught:
         resolve(tmp_path, [binaries])
+    assert str(caught.value).startswith("Refusing to run ip: ")
 
     assert isinstance(caught.value, CommandNotFoundError)
 
@@ -103,8 +109,9 @@ def test_rejects_file_with_an_untrusted_owner(tmp_path, root):
     binaries = make_directory(root / "bin")
     make_executable(binaries)
 
-    with pytest.raises(CommandUntrustedError, match="owned by a trusted user"):
+    with pytest.raises(CommandUntrustedError) as caught:
         resolve(tmp_path, [binaries], trusted_uids=(OWN_UID + 1,))
+    assert "owned by a trusted user" in str(caught.value)
 
 
 @pytest.mark.parametrize("mode", [0o777, 0o775, 0o757])
@@ -113,8 +120,9 @@ def test_rejects_writable_directory_containing_the_file(tmp_path, root, mode):
     make_executable(binaries)
     binaries.chmod(mode)
 
-    with pytest.raises(CommandUntrustedError, match="writable by group or others"):
+    with pytest.raises(CommandUntrustedError) as caught:
         resolve(tmp_path, [binaries])
+    assert "writable by group or others" in str(caught.value)
 
 
 def test_rejects_writable_directory_higher_in_the_chain(tmp_path, root):
@@ -122,8 +130,9 @@ def test_rejects_writable_directory_higher_in_the_chain(tmp_path, root):
     make_executable(binaries)
     (root / "usr").chmod(0o777)
 
-    with pytest.raises(CommandUntrustedError, match="writable by group or others"):
+    with pytest.raises(CommandUntrustedError) as caught:
         resolve(tmp_path, [binaries])
+    assert "writable by group or others" in str(caught.value)
 
 
 def test_rejects_directory_chain_with_an_untrusted_owner_at_any_level(tmp_path, root):
@@ -141,8 +150,9 @@ def test_rejects_directory_chain_with_an_untrusted_owner_at_any_level(tmp_path, 
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(command_runner.os, "stat", stat_with_foreign_owner)
-        with pytest.raises(CommandUntrustedError, match="not owned by a trusted user"):
+        with pytest.raises(CommandUntrustedError) as caught:
             resolve(tmp_path, [binaries])
+        assert "not owned by a trusted user" in str(caught.value)
 
 
 @pytest.mark.parametrize("kind", ["directory", "fifo"])
@@ -153,16 +163,18 @@ def test_rejects_non_regular_files(tmp_path, root, kind):
     else:
         os.mkfifo(binaries / "ip", 0o755)
 
-    with pytest.raises(CommandUntrustedError, match="not a regular file"):
+    with pytest.raises(CommandUntrustedError) as caught:
         resolve(tmp_path, [binaries])
+    assert "not a regular file" in str(caught.value)
 
 
 def test_file_without_any_execute_bit_is_a_permission_error_not_an_untrusted_one(tmp_path, root):
     binaries = make_directory(root / "bin")
     make_executable(binaries, mode=0o600)
 
-    with pytest.raises(CommandPermissionError, match="^Could not execute ip: ") as caught:
+    with pytest.raises(CommandPermissionError) as caught:
         resolve(tmp_path, [binaries])
+    assert str(caught.value).startswith("Could not execute ip: ")
 
     assert not isinstance(caught.value, CommandNotFoundError)
 
@@ -215,8 +227,9 @@ def test_symlink_to_a_target_in_an_untrusted_directory_is_rejected(tmp_path, roo
     target = make_executable(outside, "payload")
     (binaries / "ip").symlink_to(target)
 
-    with pytest.raises(CommandUntrustedError, match="writable by group or others"):
+    with pytest.raises(CommandUntrustedError) as caught:
         resolve(tmp_path, [binaries])
+    assert "writable by group or others" in str(caught.value)
 
 
 def test_symlinked_directory_resolves_to_the_real_file_without_duplicates(tmp_path, root):
@@ -250,8 +263,9 @@ def test_symlink_chain_with_a_writable_intermediate_directory_is_rejected(tmp_pa
     (first / "ip").symlink_to("../bin/ip")
     middle.chmod(0o777)
 
-    with pytest.raises(CommandUntrustedError, match="writable by group or others"):
+    with pytest.raises(CommandUntrustedError) as caught:
         resolve(tmp_path, [first])
+    assert "writable by group or others" in str(caught.value)
 
 
 def test_absolute_symlink_target_is_followed(tmp_path, root):
@@ -275,8 +289,9 @@ def test_too_many_symlinks_and_symlink_loops_are_rejected(tmp_path, root):
     (loops / "ip").symlink_to("other")
     (loops / "other").symlink_to("ip")
 
-    with pytest.raises(CommandUntrustedError, match="symbolic links"):
+    with pytest.raises(CommandUntrustedError) as caught:
         resolve(tmp_path, [binaries])
+    assert "symbolic links" in str(caught.value)
     with pytest.raises(CommandUntrustedError):
         resolve(tmp_path, [loops])
 
@@ -330,8 +345,9 @@ def test_overflow_uid_nobody_is_not_trusted_by_default(tmp_path, root, monkeypat
     make_executable(binaries)
     pretend_owner(monkeypatch, 65534)
 
-    with pytest.raises(CommandUntrustedError, match="not owned by a trusted user"):
+    with pytest.raises(CommandUntrustedError) as caught:
         command_runner.resolve_trusted_executable("ip", (str(binaries),), stop_at=str(tmp_path))
+    assert "not owned by a trusted user" in str(caught.value)
 
 
 def test_uid_zero_is_trusted_by_default(tmp_path, root, monkeypatch):
@@ -353,10 +369,11 @@ def test_environment_path_is_never_used_to_find_commands(tmp_path, root, monkeyp
     (link_directory / "hostname").symlink_to(real)
     monkeypatch.setenv("PATH", f"{evil}:.")
     monkeypatch.chdir(evil)
-    monkeypatch.setattr(
-        command_runner, "_resolve_executable",
-        lambda name: resolve(tmp_path, [link_directory], name=name),
-    )
+
+    def resolve_through_link(name):
+        return resolve(tmp_path, [link_directory], name=name)
+
+    monkeypatch.setattr(command_runner, "_resolve_executable", resolve_through_link)
     run = []
 
     def fake_run_bounded(arguments, **options):
@@ -418,8 +435,9 @@ def test_unreadable_directory_in_the_chain_is_a_permission_error(tmp_path, root,
     make_executable(binaries)
     failing_stat(monkeypatch, root / "usr", failure=PermissionError(13, "Permission denied"))
 
-    with pytest.raises(CommandPermissionError, match="Permission denied"):
+    with pytest.raises(CommandPermissionError) as caught:
         resolve(tmp_path, [binaries])
+    assert "Permission denied" in str(caught.value)
 
 
 def test_directory_in_the_chain_that_cannot_be_inspected_is_untrusted(tmp_path, root, monkeypatch):
@@ -427,8 +445,9 @@ def test_directory_in_the_chain_that_cannot_be_inspected_is_untrusted(tmp_path, 
     make_executable(binaries)
     failing_stat(monkeypatch, root / "usr", failure=OSError(5, "Input/output error"))
 
-    with pytest.raises(CommandUntrustedError, match="Input/output error"):
+    with pytest.raises(CommandUntrustedError) as caught:
         resolve(tmp_path, [binaries])
+    assert "Input/output error" in str(caught.value)
 
 
 def test_chain_entry_that_is_not_a_directory_is_untrusted(tmp_path, root, monkeypatch):
@@ -436,8 +455,9 @@ def test_chain_entry_that_is_not_a_directory_is_untrusted(tmp_path, root, monkey
     make_executable(binaries)
     failing_stat(monkeypatch, root / "usr", mode_change=stat.S_IFREG | 0o755)
 
-    with pytest.raises(CommandUntrustedError, match="not a directory"):
+    with pytest.raises(CommandUntrustedError) as caught:
         resolve(tmp_path, [binaries])
+    assert "not a directory" in str(caught.value)
 
 
 def test_unreadable_file_status_is_a_permission_error_and_other_errors_are_untrusted(tmp_path, root, monkeypatch):
@@ -465,8 +485,9 @@ def test_candidate_that_cannot_be_looked_up_is_untrusted_or_a_permission_error(t
         return wrapper
 
     monkeypatch.setattr(command_runner.os, "lstat", failing_lstat(OSError(40, "Too many levels of symbolic links")))
-    with pytest.raises(CommandUntrustedError, match="symbolic links"):
+    with pytest.raises(CommandUntrustedError) as caught:
         resolve(tmp_path, [binaries])
+    assert "symbolic links" in str(caught.value)
 
     monkeypatch.setattr(command_runner.os, "lstat", failing_lstat(PermissionError(13, "Permission denied")))
     with pytest.raises(CommandPermissionError):
@@ -482,8 +503,9 @@ def test_symlink_that_cannot_be_read_is_untrusted(tmp_path, root, monkeypatch):
 
     monkeypatch.setattr(command_runner.os, "readlink", unreadable_link)
 
-    with pytest.raises(CommandUntrustedError, match="cannot follow"):
+    with pytest.raises(CommandUntrustedError) as caught:
         resolve(tmp_path, [binaries])
+    assert "cannot follow" in str(caught.value)
 
 
 def test_same_real_directory_is_checked_only_once(tmp_path, root):

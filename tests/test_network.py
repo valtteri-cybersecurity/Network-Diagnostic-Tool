@@ -271,8 +271,9 @@ def test_get_ip_integrates_address_query_with_shared_runner(subprocess_run):
 
 @pytest.mark.parametrize("interface", ["-f", "--help", "a" * 16, "eth0;id", "+eth0", "..", "ethö"])
 def test_get_ip_rejects_invalid_route_interface_before_address_command(interface, subprocess_run):
-    with pytest.raises(ParsingError, match="^Invalid default route interface: Invalid interface name: "):
+    with pytest.raises(ParsingError) as caught:
         network.get_ip([f"default via 192.0.2.1 dev {interface}"])
+    assert str(caught.value).startswith("Invalid default route interface: Invalid interface name: ")
 
     subprocess_run.assert_not_called()
 
@@ -353,5 +354,6 @@ def test_get_network_plugin_reports_unrecognized_output_instead_of_guessing(outp
     # Phase 13: previously the first case returned True and the second False.
     monkeypatch.setattr(network, "run_command", Mock(return_value=CommandResult([], output, "", 0, 0.0)))
 
-    with pytest.raises(ParsingError, match="^Unrecognized line in nmcli output$"):
+    with pytest.raises(ParsingError) as caught:
         network.get_network_plugin()
+    assert str(caught.value) == "Unrecognized line in nmcli output"

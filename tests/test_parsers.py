@@ -1,4 +1,5 @@
 from pathlib import Path
+from contextlib import contextmanager
 
 import pytest
 
@@ -17,8 +18,11 @@ SUMMARY = "3 packets transmitted, 3 received, 0% packet loss, time 2002ms\n"
 RTT = "rtt min/avg/max/mdev = 10.000/12.500/15.000/2.041 ms\n"
 
 
+@contextmanager
 def parsing_error(message):
-    return pytest.raises(ParsingError, match="^" + __import__("re").escape(message) + "$")
+    with pytest.raises(ParsingError) as caught:
+        yield
+    assert str(caught.value) == message
 
 
 # --- parse_port -------------------------------------------------------------
@@ -373,6 +377,9 @@ def test_parse_dig_output_requires_response_status(output):
     ("Query time: 12 msec", "Query time: 12 sec", "Invalid DNS query time"),
     ("Query time: 12 msec", "Query time: 12", "Invalid DNS query time"),
     ("Query time: 12 msec", "Query time: 12 msec extra", "Invalid DNS query time"),
+    ("Query time: 12 msec", "Query time: 12. msec", "Invalid DNS query time"),
+    ("Query time: 12 msec", "Query time: 1.2.3 msec", "Invalid DNS query time"),
+    ("Query time: 12 msec", "Query time: .5 msec", "Invalid DNS query time"),
 ])
 def test_parse_dig_output_rejects_invalid_field_values(old_text, new_text, error):
     output = (DNS_FIXTURES / "dig_noerror.txt").read_text(encoding="utf-8").replace(old_text, new_text)

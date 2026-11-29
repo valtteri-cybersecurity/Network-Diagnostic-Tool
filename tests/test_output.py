@@ -30,7 +30,7 @@ def test_clear_screen_only_writes_to_supported_terminals(
     is_terminal, terminal_type, expected, monkeypatch, subprocess_run, system_command,
 ):
     stdout = StringIO()
-    monkeypatch.setattr(stdout, "isatty", lambda: is_terminal)
+    monkeypatch.setattr(stdout, "isatty", Mock(return_value=is_terminal))
     monkeypatch.setattr(sys, "stdout", stdout)
     if terminal_type is None:
         monkeypatch.delenv("TERM", raising=False)
@@ -411,9 +411,12 @@ def test_display_open_ports_prints_ipv4_ipv6_and_missing_fields(capsys):
     output.display_open_ports(rows)
 
     text = capsys.readouterr().out
-    assert all(label in text for label in ("PROTOCOL", "STATE", "LOCAL ADDRESS", "PORT"))
-    data_rows = [line.split() for line in text.splitlines()
-                 if line.startswith(("TCP", "UDP", "UNKNOWN"))]
+    for label in ("PROTOCOL", "STATE", "LOCAL ADDRESS", "PORT"):
+        assert label in text
+    data_rows = []
+    for line in text.splitlines():
+        if line.startswith(("TCP", "UDP", "UNKNOWN")):
+            data_rows.append(line.split())
     assert data_rows == [
         ["TCP", "LISTEN", "0.0.0.0", "22"],
         ["UDP", "UNCONN", "[::]", "53"],
@@ -438,9 +441,12 @@ def test_display_known_services_prints_service_rows_and_missing_fields(capsys):
 
     text = capsys.readouterr().out
     assert "COMMON SERVICE NAMES BY PORT" in text
-    assert all(label in text for label in ("PROTOCOL", "LOCAL ADDRESS", "PORT", "SERVICE"))
-    data_rows = [line.split(maxsplit=3) for line in text.splitlines()
-                 if line.startswith(("TCP", "UDP", "UNKNOWN"))]
+    for label in ("PROTOCOL", "LOCAL ADDRESS", "PORT", "SERVICE"):
+        assert label in text
+    data_rows = []
+    for line in text.splitlines():
+        if line.startswith(("TCP", "UDP", "UNKNOWN")):
+            data_rows.append(line.split(maxsplit=3))
     assert data_rows == [
         ["TCP", "0.0.0.0", "22", "SSH"],
         ["UDP", "[::]", "53", "Domain Name System (DNS)"],

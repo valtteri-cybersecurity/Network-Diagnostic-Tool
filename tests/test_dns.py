@@ -181,13 +181,16 @@ def test_dns_latency_parses_response_and_uses_bounded_dig_query(
 
     result = dns.dns_latency(site)
 
+    expected_answers = 0
+    if status == "NOERROR":
+        expected_answers = 2
     assert result == DnsLatencyResult(
         dns_latency_ms=latency,
         dns_status=status,
         resolved=resolved,
         hostname=site,
         execution_status=ExecutionStatus.COMPLETED,
-        answer_count=2 if status == "NOERROR" else 0,
+        answer_count=expected_answers,
     )
     command.assert_called_once_with(["dig", "-r", "+time=3", "+tries=1", "+stats", "-q", site], allowed_codes=(0, 9), deadline=None)
 
@@ -210,15 +213,22 @@ def test_dns_latency_handles_missing_fields_and_measurement_values(
 
     result = dns.dns_latency("example.com")
 
+    execution_status = ExecutionStatus.FAILED
+    error = "Unable to parse DNS response status"
+    error_code = "parsing_failed"
+    if status is not None:
+        execution_status = ExecutionStatus.COMPLETED
+        error = None
+        error_code = None
     assert result == DnsLatencyResult(
         hostname="example.com",
-        execution_status=ExecutionStatus.COMPLETED if status is not None else ExecutionStatus.FAILED,
+        execution_status=execution_status,
         dns_status=status,
         resolved=resolved,
         dns_latency_ms=latency,
         answer_count=answers,
-        error=None if status is not None else "Unable to parse DNS response status",
-        error_code=None if status is not None else "parsing_failed",
+        error=error,
+        error_code=error_code,
     )
 
 
@@ -336,7 +346,10 @@ def test_ipv_check_integrates_both_families_with_shared_runner(subprocess_run):
         ipv6_addresses=["2001:db8::10", "2001:db8::20"],
         execution_status=ExecutionStatus.COMPLETED,
     )
-    assert [item.args[0] for item in subprocess_run.call_args_list] == [
+    commands = []
+    for item in subprocess_run.call_args_list:
+        commands.append(item.args[0])
+    assert commands == [
         ["getent", "ahostsv4", "example.com"], ["getent", "ahostsv6", "example.com"],
     ]
 
@@ -355,13 +368,16 @@ def test_dns_latency_integrates_shared_runner(
 
     result = dns.dns_latency("example.com")
 
+    expected_answers = 0
+    if status == "NOERROR":
+        expected_answers = 2
     assert result == DnsLatencyResult(
         dns_latency_ms=latency,
         dns_status=status,
         resolved=resolved,
         hostname="example.com",
         execution_status=ExecutionStatus.COMPLETED,
-        answer_count=2 if status == "NOERROR" else 0,
+        answer_count=expected_answers,
     )
     subprocess_run.assert_called_once()
     assert subprocess_run.call_args.args[0] == ["dig", "-r", "+time=3", "+tries=1", "+stats", "-q", "example.com"]
@@ -407,7 +423,10 @@ def test_dns_run_and_ipv_check_accept_valid_single_label_and_trailing_dot_names(
 
     assert query.hostname == site
     assert addresses.hostname == site
-    assert [item.args[0] for item in subprocess_run.call_args_list] == [
+    commands = []
+    for item in subprocess_run.call_args_list:
+        commands.append(item.args[0])
+    assert commands == [
         ["getent", "hosts", site], ["getent", "ahostsv4", site], ["getent", "ahostsv6", site],
     ]
 
@@ -491,8 +510,9 @@ def test_dns_latency_still_raises_for_dig_usage_or_internal_error(returncode, su
     subprocess_run.side_effect = None
     subprocess_run.return_value = subprocess.CompletedProcess([], returncode, "", "dig: error")
 
-    with pytest.raises(CommandError, match="dig failed: dig: error"):
+    with pytest.raises(CommandError) as caught:
         dns.dns_latency("example.com")
+    assert "dig failed: dig: error" in str(caught.value)
 
 
 def test_ipv_check_does_not_report_ipv4_mapped_addresses_as_ipv6(subprocess_run):

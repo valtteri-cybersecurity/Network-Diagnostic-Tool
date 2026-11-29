@@ -49,8 +49,9 @@ def test_get_connection_status_propagates_errors(error_type, monkeypatch):
         diagnostic_service.network, "get_network_plugin", Mock(side_effect=error_type("nmcli unavailable")),
     )
 
-    with pytest.raises(error_type, match="nmcli unavailable"):
+    with pytest.raises(error_type) as caught:
         diagnostic_service.get_connection_status()
+    assert "nmcli unavailable" in str(caught.value)
 
 
 # run_ping_diagnostic
@@ -155,8 +156,9 @@ def test_run_dns_query_rejects_invalid_hostname_before_command(subprocess_run):
 def test_run_dns_query_propagates_command_error(subprocess_run):
     subprocess_run.side_effect = FileNotFoundError("missing")
 
-    with pytest.raises(CommandNotFoundError, match="Required command not found: getent"):
+    with pytest.raises(CommandNotFoundError) as caught:
         diagnostic_service.run_dns_query()
+    assert "Required command not found: getent" in str(caught.value)
 
 
 # run_dns_latency_test
@@ -239,24 +241,35 @@ def test_run_dns_latency_test_propagates_command_error(subprocess_run):
 
 def test_lookup_ip_addresses_checks_default_hostnames_in_order(monkeypatch):
     hostnames = ["google.com", "wikipedia.com", "example.com", "yle.fi"]
-    reports = [DnsAddressResult(hostname=name, execution_status=ExecutionStatus.COMPLETED) for name in hostnames]
+    reports = []
+    expected_calls = []
+    for name in hostnames:
+        reports.append(DnsAddressResult(hostname=name, execution_status=ExecutionStatus.COMPLETED))
+        expected_calls.append(call(name))
     check = Mock(side_effect=reports)
     monkeypatch.setattr(diagnostic_service.dns, "lookup_addresses", check)
 
     result = diagnostic_service.lookup_ip_addresses()
 
     assert result == reports
-    assert check.call_args_list == [call(name) for name in hostnames]
+    assert check.call_args_list == expected_calls
+
+
+def completed_address_result(name):
+    return DnsAddressResult(name, ExecutionStatus.COMPLETED)
 
 
 @pytest.mark.parametrize("hostnames", [["example.org"], ("example.org", "192.0.2.1"), [], ()])
 def test_lookup_ip_addresses_accepts_list_or_tuple(hostnames, monkeypatch):
-    check = Mock(side_effect=lambda name: DnsAddressResult(name, ExecutionStatus.COMPLETED))
+    check = Mock(side_effect=completed_address_result)
     monkeypatch.setattr(diagnostic_service.dns, "lookup_addresses", check)
 
     result = diagnostic_service.lookup_ip_addresses(hostnames)
 
-    assert [item.hostname for item in result] == list(hostnames)
+    found_hostnames = []
+    for item in result:
+        found_hostnames.append(item.hostname)
+    assert found_hostnames == list(hostnames)
     assert check.call_count == len(hostnames)
 
 
@@ -278,8 +291,9 @@ def test_lookup_ip_addresses_validates_all_hostnames_before_any_command(hostname
 
 @pytest.mark.parametrize("hostnames", ["example.org", None, {"example.org"}])
 def test_lookup_ip_addresses_rejects_non_sequence_input(hostnames, subprocess_run):
-    with pytest.raises(ValidationError, match="hostnames must be a list or tuple of strings"):
+    with pytest.raises(ValidationError) as caught:
         diagnostic_service.lookup_ip_addresses(hostnames)
+    assert "hostnames must be a list or tuple of strings" in str(caught.value)
 
     subprocess_run.assert_not_called()
 
@@ -327,8 +341,9 @@ def test_lookup_ip_addresses_keeps_other_results_when_one_lookup_fails(error, st
 def test_lookup_ip_addresses_does_not_hide_programming_errors(monkeypatch):
     monkeypatch.setattr(diagnostic_service.dns, "lookup_addresses", Mock(side_effect=TypeError("bug")))
 
-    with pytest.raises(TypeError, match="bug"):
+    with pytest.raises(TypeError) as caught:
         diagnostic_service.lookup_ip_addresses(["example.org"])
+    assert "bug" in str(caught.value)
 
 
 def test_lookup_ip_addresses_continues_after_real_command_timeout(subprocess_run):
@@ -395,10 +410,18 @@ def test_get_listening_ports_integrates_real_socket_output(subprocess_run):
 
     result = diagnostic_service.get_listening_ports()
 
-    assert result.counts.tcp_count == sum(1 for item in result.sockets if item.protocol == "TCP")
-    assert result.counts.udp_count == sum(1 for item in result.sockets if item.protocol == "UDP")
+    tcp_count = 0
+    udp_count = 0
+    for item in result.sockets:
+        if item.protocol == "TCP":
+            tcp_count += 1
+        if item.protocol == "UDP":
+            udp_count += 1
+    assert result.counts.tcp_count == tcp_count
+    assert result.counts.udp_count == udp_count
     assert len(result.services) == len(result.sockets)
-    assert all(isinstance(item, ServiceInfo) for item in result.services)
+    for item in result.services:
+        assert isinstance(item, ServiceInfo)
     subprocess_run.assert_called_once()
     assert subprocess_run.call_args.args[0] == ["ss", "-H", "-tuln"]
 
@@ -419,15 +442,17 @@ def test_get_listening_ports_does_not_return_partial_list_for_invalid_line(subpr
         "tcp LISTEN 0 128 not-an-address:80 0.0.0.0:*\n"
     )
 
-    with pytest.raises(ParsingError, match="Unrecognized line in ss output"):
+    with pytest.raises(ParsingError) as caught:
         diagnostic_service.get_listening_ports()
+    assert "Unrecognized line in ss output" in str(caught.value)
 
 
 def test_get_listening_ports_propagates_command_error(subprocess_run):
     subprocess_run.side_effect = FileNotFoundError("missing")
 
-    with pytest.raises(CommandNotFoundError, match="Required command not found: ss"):
+    with pytest.raises(CommandNotFoundError) as caught:
         diagnostic_service.get_listening_ports()
+    assert "Required command not found: ss" in str(caught.value)
 
 
 # get_routing_snapshot
@@ -467,7 +492,11 @@ def test_get_routing_snapshot_integrates_route_commands(subprocess_run):
             (FIXTURES / "network" / "ip_address.txt").read_text(encoding="utf-8"),
         ),
     }
-    subprocess_run.side_effect = lambda arguments, **kwargs: responses[tuple(arguments)]
+
+    def respond(arguments, **kwargs):
+        return responses[tuple(arguments)]
+
+    subprocess_run.side_effect = respond
 
     result = diagnostic_service.get_routing_snapshot()
 
@@ -475,7 +504,10 @@ def test_get_routing_snapshot_integrates_route_commands(subprocess_run):
         hostname="workstation", interface="enp3s0", ip_address="192.0.2.10", gateway="192.0.2.1",
         routes=route_output.strip().splitlines(), errors={},
     )
-    assert [item.args[0] for item in subprocess_run.call_args_list] == [
+    values = []
+    for item in subprocess_run.call_args_list:
+        values.append(item.args[0])
+    assert values == [
         ["ip", "-4", "route"], ["hostname"], ["ip", "-4", "-o", "addr", "show", "dev", "enp3s0"],
     ]
 
@@ -522,7 +554,11 @@ def test_get_routing_snapshot_records_invalid_route_value_and_keeps_others(subpr
         "ip": completed("default via 192.0.2.1 dev -f src 192.0.2.10\n"),
         "hostname": completed("workstation\n"),
     }
-    subprocess_run.side_effect = lambda arguments, **kwargs: responses[arguments[0]]
+
+    def respond(arguments, **kwargs):
+        return responses[arguments[0]]
+
+    subprocess_run.side_effect = respond
 
     result = diagnostic_service.get_routing_snapshot()
 
@@ -531,7 +567,10 @@ def test_get_routing_snapshot_records_invalid_route_value_and_keeps_others(subpr
     assert result.ip_address == "192.0.2.10"
     assert result.gateway == "192.0.2.1"
     assert result.errors == {"interface": "Invalid default route interface: Invalid interface name: '-f'"}
-    assert [item.args[0] for item in subprocess_run.call_args_list] == [["ip", "-4", "route"], ["hostname"]]
+    values = []
+    for item in subprocess_run.call_args_list:
+        values.append(item.args[0])
+    assert values == [["ip", "-4", "route"], ["hostname"]]
 
 
 def test_get_routing_snapshot_records_address_command_failure(subprocess_run):
@@ -555,7 +594,11 @@ def test_get_routing_snapshot_records_address_command_failure(subprocess_run):
 
 def test_get_routing_snapshot_reports_missing_default_route_without_errors(subprocess_run):
     responses = {"ip": completed(""), "hostname": completed("workstation\n")}
-    subprocess_run.side_effect = lambda arguments, **kwargs: responses[arguments[0]]
+
+    def respond(arguments, **kwargs):
+        return responses[arguments[0]]
+
+    subprocess_run.side_effect = respond
 
     result = diagnostic_service.get_routing_snapshot()
 
@@ -567,8 +610,9 @@ def test_get_routing_snapshot_does_not_hide_programming_errors(monkeypatch):
     monkeypatch.setattr(diagnostic_service.network, "get_hostname", Mock(return_value="workstation"))
     monkeypatch.setattr(diagnostic_service.network, "get_nic", Mock(side_effect=AttributeError("bug")))
 
-    with pytest.raises(AttributeError, match="bug"):
+    with pytest.raises(AttributeError) as caught:
         diagnostic_service.get_routing_snapshot()
+    assert "bug" in str(caught.value)
 
 
 def test_get_routing_snapshot_returns_independent_results(monkeypatch):
@@ -619,8 +663,9 @@ def test_get_network_interfaces_integrates_nmcli_output(subprocess_run):
 def test_get_network_interfaces_propagates_errors(error_type, monkeypatch):
     monkeypatch.setattr(diagnostic_service.network, "nmcli_status", Mock(side_effect=error_type("nmcli failed")))
 
-    with pytest.raises(error_type, match="nmcli failed"):
+    with pytest.raises(error_type) as caught:
         diagnostic_service.get_network_interfaces()
+    assert "nmcli failed" in str(caught.value)
 
 
 def test_get_routing_snapshot_records_multipath_default_route_as_error(monkeypatch):
@@ -644,8 +689,9 @@ def test_get_connection_status_reports_unrecognized_nmcli_output_as_error(subpro
     subprocess_run.side_effect = None
     subprocess_run.return_value = completed("enp3s0 connected\n")
 
-    with pytest.raises(ParsingError, match="^Unrecognized line in nmcli output$"):
+    with pytest.raises(ParsingError) as caught:
         diagnostic_service.get_connection_status()
+    assert str(caught.value) == "Unrecognized line in nmcli output"
 
 
 # collect_diagnostic_snapshot
@@ -659,14 +705,22 @@ MONOTONIC_STEP = 0.25
 ALIASES = ("localhost", "gateway", "internet", "google.com")
 DEFAULT_HOSTS = ("google.com", "wikipedia.com", "example.com", "yle.fi")
 REAL_HELPERS = {
-    name: getattr(diagnostic_service, name) for name in ("_new_snapshot_id", "_utc_now", "_monotonic")
+    "_new_snapshot_id": diagnostic_service._new_snapshot_id,
+    "_utc_now": diagnostic_service._utc_now,
+    "_monotonic": diagnostic_service._monotonic,
 }
-DEFAULT_CALLS = (
-    [("routing",), ("interfaces",), ("sockets",)]
-    + [("ping", alias) for alias in ALIASES]
-    + [("dns_query", "google.com"), ("dns_latency", "google.com")]
-    + [("lookup_addresses", host) for host in DEFAULT_HOSTS]
-)
+DEFAULT_CALLS = [("routing",), ("interfaces",), ("sockets",)]
+DEFAULT_OPERATION_IDS = ["routing", "interfaces", "listening_sockets"]
+for default_alias in ALIASES:
+    DEFAULT_CALLS.append(("ping", default_alias))
+    DEFAULT_OPERATION_IDS.append(f"ping.{default_alias}")
+DEFAULT_CALLS.append(("dns_query", "google.com"))
+DEFAULT_CALLS.append(("dns_latency", "google.com"))
+DEFAULT_OPERATION_IDS.append("dns.query")
+DEFAULT_OPERATION_IDS.append("dns.latency")
+for default_host in DEFAULT_HOSTS:
+    DEFAULT_CALLS.append(("lookup_addresses", default_host))
+    DEFAULT_OPERATION_IDS.append(f"dns.addresses:{default_host}")
 
 
 def routing_source():
@@ -732,9 +786,9 @@ class Harness:
         self.wall_ticks = 0
         self.monotonic_ticks = 0
         self.behaviors = {
-            "routing": lambda: routing_source(),
-            "interfaces": lambda: interfaces_source(),
-            "sockets": lambda: sockets_source(),
+            "routing": routing_source,
+            "interfaces": interfaces_source,
+            "sockets": sockets_source,
             "ping": ping_source,
             "dns_query": query_source,
             "dns_latency": latency_source,
@@ -751,10 +805,13 @@ class Harness:
         }
         for name, (owner, attribute) in targets.items():
             monkeypatch.setattr(owner, attribute, self.recorder(name))
-        monkeypatch.setattr(diagnostic_service, "_is_linux", lambda: self.linux)
-        monkeypatch.setattr(diagnostic_service, "_new_snapshot_id", lambda: SNAPSHOT_ID)
+        monkeypatch.setattr(diagnostic_service, "_is_linux", self.is_linux)
+        monkeypatch.setattr(diagnostic_service, "_new_snapshot_id", Mock(return_value=SNAPSHOT_ID))
         monkeypatch.setattr(diagnostic_service, "_utc_now", self.utc_now)
         monkeypatch.setattr(diagnostic_service, "_monotonic", self.monotonic)
+
+    def is_linux(self):
+        return self.linux
 
     def recorder(self, name):
         def call(*arguments):
@@ -773,7 +830,7 @@ class Harness:
         return value
 
     def returns(self, name, value):
-        self.behaviors[name] = lambda *arguments: value
+        self.behaviors[name] = Mock(return_value=value)
 
     def raises(self, name, error, only=None):
         """Raise for every call of one operation, or only when the first argument matches."""
@@ -810,7 +867,10 @@ def sections(snapshot):
 
 
 def issue_pairs(result):
-    return [(issue.code, issue.field) for issue in result.issues]
+    pairs = []
+    for issue in result.issues:
+        pairs.append((issue.code, issue.field))
+    return pairs
 
 
 def assert_not_performed(result, status, code):
@@ -838,14 +898,20 @@ def test_default_request_collects_everything_in_the_documented_order(harness):
     assert harness.calls == DEFAULT_CALLS
     assert isinstance(snapshot, DiagnosticSnapshot)
     assert snapshot.schema_version == 1 and snapshot.snapshot_id == SNAPSHOT_ID
-    assert [r.operation_id for r in sections(snapshot)] == (
-        ["routing", "interfaces", "listening_sockets"]
-        + [f"ping.{alias}" for alias in ALIASES] + ["dns.query", "dns.latency"]
-        + [f"dns.addresses:{host}" for host in DEFAULT_HOSTS]
-    )
-    assert all(r.status is S.COMPLETED and r.issues == () for r in sections(snapshot))
-    assert [r.target for r in snapshot.pings] == list(ALIASES)
-    assert [r.target for r in snapshot.dns_addresses] == list(DEFAULT_HOSTS)
+    operation_ids = []
+    for r in sections(snapshot):
+        operation_ids.append(r.operation_id)
+    assert operation_ids == DEFAULT_OPERATION_IDS
+    for r in sections(snapshot):
+        assert r.status is S.COMPLETED and r.issues == ()
+    targets = []
+    for r in snapshot.pings:
+        targets.append(r.target)
+    assert targets == list(ALIASES)
+    targets = []
+    for r in snapshot.dns_addresses:
+        targets.append(r.target)
+    assert targets == list(DEFAULT_HOSTS)
     assert snapshot.routing.target is None and snapshot.dns_query.target == "google.com"
 
 
@@ -875,8 +941,14 @@ def test_custom_request_keeps_the_requested_order_and_targets(harness):
         ("dns_query", "example.com"), ("dns_latency", "example.com"),
         ("lookup_addresses", "yle.fi"), ("lookup_addresses", "2001:db8::1"),
     ]
-    assert [r.target for r in snapshot.pings] == ["internet", "localhost"]
-    assert [r.operation_id for r in snapshot.dns_addresses] == ["dns.addresses:yle.fi", "dns.addresses:2001:db8::1"]
+    targets = []
+    for r in snapshot.pings:
+        targets.append(r.target)
+    assert targets == ["internet", "localhost"]
+    operation_ids = []
+    for r in snapshot.dns_addresses:
+        operation_ids.append(r.operation_id)
+    assert operation_ids == ["dns.addresses:yle.fi", "dns.addresses:2001:db8::1"]
     assert snapshot.dns_latency.target == "example.com"
 
 
@@ -898,7 +970,8 @@ def test_empty_request_runs_nothing_and_still_builds_a_snapshot(harness):
     )
 
     assert harness.calls == []
-    assert all(r.status is S.NOT_COLLECTED for r in sections(snapshot))
+    for r in sections(snapshot):
+        assert r.status is S.NOT_COLLECTED
     assert snapshot.duration_seconds == MONOTONIC_STEP
 
 
@@ -919,7 +992,11 @@ def test_disabled_section_is_not_collected_without_timing(harness, flag, attribu
     assert_not_performed(result, S.NOT_COLLECTED, "not_requested")
     assert result.target == target
     assert len(harness.calls) == len(DEFAULT_CALLS) - 1
-    assert sum(r.status is S.NOT_COLLECTED for r in sections(snapshot)) == 1
+    not_collected = 0
+    for r in sections(snapshot):
+        if r.status is S.NOT_COLLECTED:
+            not_collected += 1
+    assert not_collected == 1
 
 
 # --- Validation ----------------------------------------------------------------
@@ -946,7 +1023,7 @@ INVALID_REQUESTS = [
     {"ping_targets": iter(["gateway"])},
     {"ping_targets": None},
     {"address_hostnames": ("a.example", "a.example")},
-    {"address_hostnames": tuple(f"h{i}.example" for i in range(5))},
+    {"address_hostnames": ("h0.example", "h1.example", "h2.example", "h3.example", "h4.example")},
     {"address_hostnames": ("-f",)},
     {"address_hostnames": ("+trace",)},
     {"address_hostnames": ("a b",)},
@@ -1007,33 +1084,53 @@ def test_collector_takes_keyword_arguments_only(harness):
 def test_four_valid_address_hostnames_are_accepted(harness, hosts):
     snapshot = diagnostic_service.collect_diagnostic_snapshot(address_hostnames=hosts)
 
-    assert [r.target for r in snapshot.dns_addresses] == list(hosts)
+    targets = []
+    for r in snapshot.dns_addresses:
+        targets.append(r.target)
+    assert targets == list(hosts)
 
 
 def test_request_sequences_are_copied_before_collection(harness):
     targets = ["gateway"]
     hosts = ["a.example"]
-    harness.behaviors["ping"] = lambda alias: (targets.append("internet"), hosts.append("b.example"),
-                                              ping_source(alias))[2]
+
+    def ping_and_change_the_requests(alias):
+        targets.append("internet")
+        hosts.append("b.example")
+        return ping_source(alias)
+
+    harness.behaviors["ping"] = ping_and_change_the_requests
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot(ping_targets=targets, address_hostnames=hosts)
 
-    assert [r.target for r in snapshot.pings] == ["gateway"]
-    assert [r.target for r in snapshot.dns_addresses] == ["a.example"]
+    assert len(snapshot.pings) == 1
+    assert snapshot.pings[0].target == "gateway"
+    assert len(snapshot.dns_addresses) == 1
+    assert snapshot.dns_addresses[0].target == "a.example"
 
 
 # --- Exceptions mapped to results ----------------------------------------------
 
-OPERATIONS = [
-    ("routing", lambda s: s.routing),
-    ("interfaces", lambda s: s.interfaces),
-    ("sockets", lambda s: s.listening_sockets),
-    ("ping", lambda s: s.pings[2]),
-    ("dns_query", lambda s: s.dns_query),
-    ("dns_latency", lambda s: s.dns_latency),
-    ("lookup_addresses", lambda s: s.dns_addresses[2]),
-]
-OPERATION_IDS = [name for name, _ in OPERATIONS]
+OPERATION_NAMES = ["routing", "interfaces", "sockets", "ping", "dns_query", "dns_latency", "lookup_addresses"]
+
+
+def operation_result(snapshot, name, position):
+    """Return the result of one operation; position selects a ping or address lookup."""
+    if name == "routing":
+        return snapshot.routing
+    if name == "interfaces":
+        return snapshot.interfaces
+    if name == "sockets":
+        return snapshot.listening_sockets
+    if name == "ping":
+        return snapshot.pings[position]
+    if name == "dns_query":
+        return snapshot.dns_query
+    if name == "dns_latency":
+        return snapshot.dns_latency
+    return snapshot.dns_addresses[position]
+
+
 # Phase 14C.2: each exception class keeps its own structured issue code.
 # Schema 1 exports project these codes to the original ones (see the export tests).
 EXCEPTION_MAPPING = [
@@ -1048,32 +1145,36 @@ EXCEPTION_MAPPING = [
     (CommandIncompleteOutputError("incomplete"), S.FAILED, "command_incomplete_output"),
     (ParsingError("bad output"), S.FAILED, "parsing_failed"),
 ]
+EXCEPTION_MAPPING_IDS = []
+for mapped_error, _, _ in EXCEPTION_MAPPING:
+    EXCEPTION_MAPPING_IDS.append(type(mapped_error).__name__)
 
 
-@pytest.mark.parametrize("name_and_section", OPERATIONS, ids=OPERATION_IDS)
-@pytest.mark.parametrize(("error", "status", "code"), EXCEPTION_MAPPING, ids=lambda v: type(v).__name__)
-def test_expected_errors_become_results_with_timing(harness, name_and_section, error, status, code):
-    name, section = name_and_section
+@pytest.mark.parametrize("name", OPERATION_NAMES)
+@pytest.mark.parametrize(("error", "status", "code"), EXCEPTION_MAPPING, ids=EXCEPTION_MAPPING_IDS)
+def test_expected_errors_become_results_with_timing(harness, name, error, status, code):
     harness.raises(name, error)
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
 
-    result = section(snapshot)
+    result = operation_result(snapshot, name, 2)
     assert_failed_attempt(result, status, code)
     assert COLLECTION_ISSUE_MESSAGES[code] == result.issues[0].message
     assert "nmcli" not in repr(result) and "exit 1" not in repr(result)
     assert harness.calls == DEFAULT_CALLS
-    others = [r for r in sections(snapshot) if r is not result and r.operation_id != result.operation_id]
-    assert any(r.status is S.COMPLETED for r in others)
+    other_completed = False
+    for r in sections(snapshot):
+        if r.operation_id != result.operation_id and r.status is S.COMPLETED:
+            other_completed = True
+    assert other_completed
 
 
-@pytest.mark.parametrize("name_and_section", OPERATIONS, ids=OPERATION_IDS)
+@pytest.mark.parametrize("name", OPERATION_NAMES)
 @pytest.mark.parametrize("error", [
     RuntimeError("bug"), ValueError("raised by the diagnostic function"), KeyError("k"),
     ValidationError("late validation"), TypeError("t"), OSError("o"),
-], ids=lambda e: type(e).__name__)
-def test_unexpected_errors_propagate_unchanged(harness, name_and_section, error):
-    name, _ = name_and_section
+], ids=["RuntimeError", "ValueError", "KeyError", "ValidationError", "TypeError", "OSError"])
+def test_unexpected_errors_propagate_unchanged(harness, name, error):
     harness.raises(name, error)
 
     with pytest.raises(type(error)) as raised:
@@ -1090,8 +1191,10 @@ def test_one_failure_does_not_stop_later_operations(harness):
     assert harness.calls == DEFAULT_CALLS
     assert snapshot.interfaces.status is S.TIMEOUT
     assert snapshot.listening_sockets.status is S.COMPLETED
-    assert all(r.status is S.COMPLETED for r in snapshot.pings)
-    assert all(r.status is S.COMPLETED for r in snapshot.dns_addresses)
+    for r in snapshot.pings:
+        assert r.status is S.COMPLETED
+    for r in snapshot.dns_addresses:
+        assert r.status is S.COMPLETED
 
 
 def test_several_failures_are_recorded_independently(harness):
@@ -1103,7 +1206,10 @@ def test_several_failures_are_recorded_independently(harness):
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
 
     assert harness.calls == DEFAULT_CALLS
-    assert [r.status.value for r in sections(snapshot)] == [
+    values = []
+    for r in sections(snapshot):
+        values.append(r.status.value)
+    assert values == [
         "completed", "completed", "failed", "completed", "unavailable", "completed", "completed",
         "timeout", "completed", "completed", "completed", "failed", "completed",
     ]
@@ -1116,25 +1222,29 @@ def test_several_failures_are_recorded_independently(harness):
 # --- Legacy execution status mapping --------------------------------------------
 
 EXECUTION_SOURCES = [
-    ("ping", lambda s: s.pings[0], lambda alias, **f: ping_source(alias, **f)),
-    ("dns_query", lambda s: s.dns_query, query_source),
-    ("dns_latency", lambda s: s.dns_latency, latency_source),
-    ("lookup_addresses", lambda s: s.dns_addresses[0], addresses_source),
+    ("ping", ping_source),
+    ("dns_query", query_source),
+    ("dns_latency", latency_source),
+    ("lookup_addresses", addresses_source),
 ]
 
 
-@pytest.mark.parametrize("source", EXECUTION_SOURCES, ids=[item[0] for item in EXECUTION_SOURCES])
+@pytest.mark.parametrize("source", EXECUTION_SOURCES, ids=["ping", "dns_query", "dns_latency", "lookup_addresses"])
 @pytest.mark.parametrize(("execution", "status", "code"), [
     (ExecutionStatus.FAILED, S.FAILED, "measurement_failed"),
     (ExecutionStatus.TIMEOUT, S.TIMEOUT, "command_timeout"),
 ])
 def test_failed_and_timed_out_observations_have_no_value(harness, source, execution, status, code):
-    name, section, build = source
-    harness.behaviors[name] = lambda host: build(host, execution_status=execution, error="raw failure text")
+    name, build = source
+
+    def unsuccessful_observation(target):
+        return build(target, execution_status=execution, error="raw failure text")
+
+    harness.behaviors[name] = unsuccessful_observation
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
 
-    assert_failed_attempt(section(snapshot), status, code)
+    assert_failed_attempt(operation_result(snapshot, name, 0), status, code)
     assert "raw failure text" not in repr(snapshot)
 
 
@@ -1205,13 +1315,16 @@ def test_routing_partial_value_is_detached_and_keeps_none_fields(harness):
 
 
 def test_routing_with_nothing_usable_and_all_fields_failed_is_failed(harness):
-    legacy = RoutingSnapshot(errors={name: "x" for name in ("hostname", "routes")})
+    legacy = RoutingSnapshot(errors={"hostname": "x", "routes": "x"})
     harness.returns("routing", legacy)
 
     result = diagnostic_service.collect_diagnostic_snapshot().routing
 
     assert result.status is S.FAILED
-    assert [pair[1] for pair in issue_pairs(result)] == ["hostname", "routes"]
+    values = []
+    for pair in issue_pairs(result):
+        values.append(pair[1])
+    assert values == ["hostname", "routes"]
 
 
 def test_routing_with_none_gateway_and_empty_routes_stays_completed(harness):
@@ -1231,24 +1344,34 @@ def test_total_packet_loss_is_a_completed_observation(harness):
         packets_received=0, packet_loss_percent=100.0, min_rtt_ms=None, avg_rtt_ms=None,
         max_rtt_ms=None, mdev_ms=None, reachable=False, packet_loss_status=PacketLossStatus.TOTAL_LOSS,
     )
-    harness.behaviors["ping"] = lambda alias: ping_source(alias, **lost)
+
+    def lost_ping(alias):
+        return ping_source(alias, **lost)
+
+    harness.behaviors["ping"] = lost_ping
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
 
-    assert all(r.status is S.COMPLETED for r in snapshot.pings)
+    for r in snapshot.pings:
+        assert r.status is S.COMPLETED
     value = snapshot.pings[0].value
     assert (value.packet_loss_percent, value.reachable, value.avg_rtt_ms) == (100.0, False, None)
     assert value.packet_loss_status is PacketLossStatus.TOTAL_LOSS
 
 
 def test_zero_latency_and_missing_measurements_stay_completed(harness):
-    harness.behaviors["ping"] = lambda alias: ping_source(
-        alias, min_rtt_ms=0.0, avg_rtt_ms=0.0, max_rtt_ms=0.0, mdev_ms=0.0, icmp_errors=None,
-        packets_sent=None, packets_received=None, packet_loss_percent=None, reachable=None,
-    )
-    harness.behaviors["dns_latency"] = lambda host: latency_source(
-        host, dns_latency_ms=0.0, answer_count=0, dns_status=None, resolved=None,
-    )
+
+    def zero_latency_ping(alias):
+        return ping_source(
+            alias, min_rtt_ms=0.0, avg_rtt_ms=0.0, max_rtt_ms=0.0, mdev_ms=0.0, icmp_errors=None,
+            packets_sent=None, packets_received=None, packet_loss_percent=None, reachable=None,
+        )
+
+    def zero_latency_dns(host):
+        return latency_source(host, dns_latency_ms=0.0, answer_count=0, dns_status=None, resolved=None)
+
+    harness.behaviors["ping"] = zero_latency_ping
+    harness.behaviors["dns_latency"] = zero_latency_dns
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
 
@@ -1259,11 +1382,19 @@ def test_zero_latency_and_missing_measurements_stay_completed(harness):
 
 @pytest.mark.parametrize("dns_status", ["NXDOMAIN", "SERVFAIL"])
 def test_negative_dns_answers_are_completed_observations(harness, dns_status):
-    harness.behaviors["dns_query"] = lambda host: query_source(host, resolved=False, ip_address=None)
-    harness.behaviors["dns_latency"] = lambda host: latency_source(
-        host, dns_status=dns_status, resolved=False, dns_latency_ms=None, answer_count=0,
-    )
-    harness.behaviors["lookup_addresses"] = lambda host: addresses_source(host, ipv4_addresses=[], ipv6_addresses=[])
+
+    def unresolved_query(host):
+        return query_source(host, resolved=False, ip_address=None)
+
+    def negative_latency_answer(host):
+        return latency_source(host, dns_status=dns_status, resolved=False, dns_latency_ms=None, answer_count=0)
+
+    def no_addresses(host):
+        return addresses_source(host, ipv4_addresses=[], ipv6_addresses=[])
+
+    harness.behaviors["dns_query"] = unresolved_query
+    harness.behaviors["dns_latency"] = negative_latency_answer
+    harness.behaviors["lookup_addresses"] = no_addresses
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
 
@@ -1285,58 +1416,88 @@ def test_empty_interface_and_socket_lists_are_completed(harness):
 # --- invalid_result ---------------------------------------------------------------------
 
 
-INVALID_OBSERVATIONS = [
-    ("routing", lambda: RoutingSnapshot(hostname="host\x1b[31m")),
-    ("routing", lambda: RoutingSnapshot(gateway="not-an-ip")),
-    ("routing", lambda: RoutingSnapshot(hostname="host", gateway="192.168.1.1", errors={"gateway": "x"})),
-    ("routing", lambda: RoutingSnapshot(hostname="host", errors={"unknown": "x"})),
-    ("routing", lambda: RoutingSnapshot(hostname="host", routes=("a",))),
-    ("routing", lambda: RoutingSnapshot(hostname="host", errors=None)),
-    ("routing", lambda: {"hostname": "host"}),
-    ("routing", lambda: None),
-    ("interfaces", lambda: [NetworkInterface(connection="Wi\x00Fi")]),
-    ("interfaces", lambda: [NetworkInterface(), "eth0"]),
-    ("interfaces", lambda: (NetworkInterface(),)),
-    ("interfaces", lambda: None),
-    ("sockets", lambda: ListeningPortReport(sockets=[ListeningSocket(local_port="65536")])),
-    ("sockets", lambda: ListeningPortReport(sockets=[ListeningSocket(peer_address="a b")])),
-    ("sockets", lambda: ListeningPortReport(sockets=[None])),
-    ("sockets", lambda: ListeningPortReport(sockets=())),
-    ("sockets", lambda: [ListeningSocket()]),
-    ("ping", lambda alias: None),
-    ("ping", lambda alias: query_source(alias)),
-    ("ping", lambda alias: ping_source("8.8.8.8")),
-    ("ping", lambda alias: ping_source(alias, packet_loss_percent=150.0)),
-    ("ping", lambda alias: ping_source(alias, avg_rtt_ms=float("nan"))),
-    ("ping", lambda alias: ping_source(alias, packets_received=9)),
-    ("ping", lambda alias: ping_source(alias, execution_status="completed")),
-    ("ping", lambda alias: ping_source(alias, execution_status=None)),
-    ("dns_query", lambda host: query_source(host, ip_address="bogus")),
-    ("dns_query", lambda host: query_source("other.example")),
-    ("dns_query", lambda host: latency_source(host)),
-    ("dns_latency", lambda host: latency_source(host, answer_count=70000)),
-    ("dns_latency", lambda host: latency_source(host, dns_status="no error")),
-    ("dns_latency", lambda host: latency_source(host, dns_latency_ms=-1.0)),
-    ("lookup_addresses", lambda host: addresses_source(host, ipv4_addresses=["2001:db8::1"])),
-    ("lookup_addresses", lambda host: addresses_source(host, ipv4_addresses=("1.1.1.1",))),
-    ("lookup_addresses", lambda host: addresses_source(host, ipv6_addresses=None)),
-    ("lookup_addresses", lambda host: addresses_source("other.example")),
+# Observations that are the same object for every call of the operation.
+INVALID_VALUES = [
+    ("routing", RoutingSnapshot(hostname="host\x1b[31m")),
+    ("routing", RoutingSnapshot(gateway="not-an-ip")),
+    ("routing", RoutingSnapshot(hostname="host", gateway="192.168.1.1", errors={"gateway": "x"})),
+    ("routing", RoutingSnapshot(hostname="host", errors={"unknown": "x"})),
+    ("routing", RoutingSnapshot(hostname="host", routes=("a",))),
+    ("routing", RoutingSnapshot(hostname="host", errors=None)),
+    ("routing", {"hostname": "host"}),
+    ("routing", None),
+    ("interfaces", [NetworkInterface(connection="Wi\x00Fi")]),
+    ("interfaces", [NetworkInterface(), "eth0"]),
+    ("interfaces", (NetworkInterface(),)),
+    ("interfaces", None),
+    ("sockets", ListeningPortReport(sockets=[ListeningSocket(local_port="65536")])),
+    ("sockets", ListeningPortReport(sockets=[ListeningSocket(peer_address="a b")])),
+    ("sockets", ListeningPortReport(sockets=[None])),
+    ("sockets", ListeningPortReport(sockets=())),
+    ("sockets", [ListeningSocket()]),
+    ("ping", None),
+    ("ping", ping_source("8.8.8.8")),
+    ("dns_query", query_source("other.example")),
+    ("lookup_addresses", addresses_source("other.example")),
 ]
-ACCESSORS = dict(OPERATIONS)
+# Observations built for the requested target: (operation, source function, changed fields).
+INVALID_TARGET_OBSERVATIONS = [
+    ("ping", query_source, {}),
+    ("ping", ping_source, {"packet_loss_percent": 150.0}),
+    ("ping", ping_source, {"avg_rtt_ms": float("nan")}),
+    ("ping", ping_source, {"packets_received": 9}),
+    ("ping", ping_source, {"execution_status": "completed"}),
+    ("ping", ping_source, {"execution_status": None}),
+    ("dns_query", query_source, {"ip_address": "bogus"}),
+    ("dns_query", latency_source, {}),
+    ("dns_latency", latency_source, {"answer_count": 70000}),
+    ("dns_latency", latency_source, {"dns_status": "no error"}),
+    ("dns_latency", latency_source, {"dns_latency_ms": -1.0}),
+    ("lookup_addresses", addresses_source, {"ipv4_addresses": ["2001:db8::1"]}),
+    ("lookup_addresses", addresses_source, {"ipv4_addresses": ("1.1.1.1",)}),
+    ("lookup_addresses", addresses_source, {"ipv6_addresses": None}),
+]
 
 
-@pytest.mark.parametrize(("name", "build"), INVALID_OBSERVATIONS, ids=range(len(INVALID_OBSERVATIONS)))
-def test_invalid_observation_becomes_invalid_result_with_timing(harness, name, build):
-    harness.behaviors[name] = build
+def assert_only_operation_is_invalid(harness, snapshot, name):
+    assert harness.calls == DEFAULT_CALLS
+    expected_invalid_count = 0
+    for default_call in DEFAULT_CALLS:
+        if default_call[0] == name:
+            expected_invalid_count += 1
+    invalid_count = 0
+    for r in sections(snapshot):
+        if r.status is S.FAILED:
+            invalid_count += 1
+            assert issue_pairs(r) == [("invalid_result", None)]
+            assert r.value is None and r.duration_seconds == MONOTONIC_STEP
+        else:
+            assert r.status is S.COMPLETED
+    assert invalid_count == expected_invalid_count
+
+
+@pytest.mark.parametrize(("name", "value"), INVALID_VALUES, ids=range(len(INVALID_VALUES)))
+def test_invalid_observation_becomes_invalid_result_with_timing(harness, name, value):
+    harness.returns(name, value)
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
 
-    invalid = [r for r in sections(snapshot) if r.status is S.FAILED]
-    assert harness.calls == DEFAULT_CALLS
-    assert invalid and all(issue_pairs(r) == [("invalid_result", None)] for r in invalid)
-    assert all(r.value is None and r.duration_seconds == MONOTONIC_STEP for r in invalid)
-    assert len(invalid) == len([c for c in DEFAULT_CALLS if c[0] == name])
-    assert all(r.status is S.COMPLETED for r in sections(snapshot) if r not in invalid)
+    assert_only_operation_is_invalid(harness, snapshot, name)
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "fields"), INVALID_TARGET_OBSERVATIONS, ids=range(len(INVALID_TARGET_OBSERVATIONS)),
+)
+def test_invalid_target_observation_becomes_invalid_result_with_timing(harness, name, source, fields):
+
+    def invalid_observation(target):
+        return source(target, **fields)
+
+    harness.behaviors[name] = invalid_observation
+
+    snapshot = diagnostic_service.collect_diagnostic_snapshot()
+
+    assert_only_operation_is_invalid(harness, snapshot, name)
 
 
 # --- Non-Linux platforms -----------------------------------------------------------------
@@ -1382,7 +1543,8 @@ def test_every_attempted_operation_has_its_own_timing(harness):
     assert snapshot.started_at == BASE_TIME
     assert snapshot.finished_at == BASE_TIME + WALL_STEP * (1 + 2 * len(results))
     assert snapshot.duration_seconds == (1 + 2 * len(results)) * MONOTONIC_STEP
-    assert all(r.started_at.tzinfo is timezone.utc for r in results)
+    for r in results:
+        assert r.started_at.tzinfo is timezone.utc
 
 
 def test_duration_comes_from_the_monotonic_clock_when_the_wall_clock_goes_backwards(harness):
@@ -1392,12 +1554,13 @@ def test_duration_comes_from_the_monotonic_clock_when_the_wall_clock_goes_backwa
 
     assert snapshot.finished_at < snapshot.started_at
     assert snapshot.duration_seconds > 0
-    assert all(r.finished_at < r.started_at and r.duration_seconds == MONOTONIC_STEP for r in sections(snapshot))
+    for r in sections(snapshot):
+        assert r.finished_at < r.started_at and r.duration_seconds == MONOTONIC_STEP
 
 
 def test_snapshot_id_is_requested_once_per_collection(monkeypatch, harness):
-    ids = iter(["3f2b8c1e-9d4a-4b6e-8f10-2a7c5d9e1b34", "7a1d2c3b-4e5f-4a6b-9c8d-0e1f2a3b4c5d"])
-    monkeypatch.setattr(diagnostic_service, "_new_snapshot_id", lambda: next(ids))
+    ids = ["3f2b8c1e-9d4a-4b6e-8f10-2a7c5d9e1b34", "7a1d2c3b-4e5f-4a6b-9c8d-0e1f2a3b4c5d"]
+    monkeypatch.setattr(diagnostic_service, "_new_snapshot_id", Mock(side_effect=ids))
 
     first = diagnostic_service.collect_diagnostic_snapshot()
     second = diagnostic_service.collect_diagnostic_snapshot()
@@ -1438,8 +1601,19 @@ def test_snapshot_values_are_detached_from_the_source_objects(harness):
     harness.returns("routing", sources["routing"])
     harness.returns("interfaces", sources["interfaces"])
     harness.returns("sockets", sources["sockets"])
-    harness.behaviors["ping"] = lambda alias: sources["ping"].setdefault(alias, ping_source(alias))
-    harness.behaviors["lookup_addresses"] = lambda host: sources["address"].setdefault(host, addresses_source(host))
+
+    def remembered_ping(alias):
+        if alias not in sources["ping"]:
+            sources["ping"][alias] = ping_source(alias)
+        return sources["ping"][alias]
+
+    def remembered_addresses(host):
+        if host not in sources["address"]:
+            sources["address"][host] = addresses_source(host)
+        return sources["address"][host]
+
+    harness.behaviors["ping"] = remembered_ping
+    harness.behaviors["lookup_addresses"] = remembered_addresses
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
     expected = diagnostic_service.collect_diagnostic_snapshot()
@@ -1483,14 +1657,27 @@ def test_two_snapshots_share_no_mutable_objects(harness):
 
 
 def test_error_text_raw_output_and_analysis_are_not_copied(harness):
-    harness.behaviors["ping"] = lambda alias: ping_source(
-        alias, error="boom", raw_output="64 bytes \x1b[31m", latency_analysis="OK", rtt_range_analysis="Good",
-    )
-    harness.behaviors["dns_query"] = lambda host: query_source(host, error="getent says no")
-    harness.behaviors["dns_latency"] = lambda host: latency_source(
-        host, error="dig says no", latency_analysis=LatencyAnalysis(latency_ms=12.5, status="OK"),
-    )
-    harness.behaviors["lookup_addresses"] = lambda host: addresses_source(host, error="resolver text")
+
+    def ping_with_text(alias):
+        return ping_source(
+            alias, error="boom", raw_output="64 bytes \x1b[31m", latency_analysis="OK", rtt_range_analysis="Good",
+        )
+
+    def query_with_text(host):
+        return query_source(host, error="getent says no")
+
+    def latency_with_text(host):
+        return latency_source(
+            host, error="dig says no", latency_analysis=LatencyAnalysis(latency_ms=12.5, status="OK"),
+        )
+
+    def addresses_with_text(host):
+        return addresses_source(host, error="resolver text")
+
+    harness.behaviors["ping"] = ping_with_text
+    harness.behaviors["dns_query"] = query_with_text
+    harness.behaviors["dns_latency"] = latency_with_text
+    harness.behaviors["lookup_addresses"] = addresses_with_text
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
 
@@ -1499,7 +1686,8 @@ def test_error_text_raw_output_and_analysis_are_not_copied(harness):
     assert snapshot.dns_query.value.error is None
     assert snapshot.dns_latency.value.error is None and snapshot.dns_latency.value.latency_analysis is None
     assert snapshot.dns_addresses[0].value.error is None
-    assert all(r.status is S.COMPLETED for r in sections(snapshot))
+    for r in sections(snapshot):
+        assert r.status is S.COMPLETED
 
 
 def test_collection_prints_nothing_and_starts_no_process(harness, subprocess_run, system_command, capsys):
@@ -1513,7 +1701,7 @@ def test_collection_prints_nothing_and_starts_no_process(harness, subprocess_run
 
 @pytest.mark.parametrize("hostname", ["bad host", "-x", "a/b", "exämple.com", "a" * 255, "a\n"])
 def test_structure_check_rejects_hostnames_even_if_host_validation_is_bypassed(harness, monkeypatch, hostname):
-    monkeypatch.setattr(diagnostic_service, "validate_host", lambda value: None)
+    monkeypatch.setattr(diagnostic_service, "validate_host", Mock(return_value=None))
 
     with pytest.raises(ValidationError):
         diagnostic_service.collect_diagnostic_snapshot(dns_hostname=hostname)
@@ -1524,9 +1712,13 @@ def test_structure_check_rejects_hostnames_even_if_host_validation_is_bypassed(h
 
 
 def test_ping_count_above_the_json_safe_range_is_invalid_result_and_snapshot_still_exports(harness):
-    harness.behaviors["ping"] = lambda alias: ping_source(
-        alias, packets_sent=2**53 if alias == "gateway" else 4, packets_received=0 if alias == "gateway" else 4,
-    )
+
+    def ping_with_unsafe_gateway_count(alias):
+        if alias == "gateway":
+            return ping_source(alias, packets_sent=2**53, packets_received=0)
+        return ping_source(alias, packets_sent=4, packets_received=4)
+
+    harness.behaviors["ping"] = ping_with_unsafe_gateway_count
 
     snapshot = diagnostic_service.collect_diagnostic_snapshot()
 
@@ -1597,7 +1789,7 @@ def test_invalid_opt_in_type_is_rejected_before_collection(harness, monkeypatch)
 
 def test_system_info_opt_in_preserves_unsupported_status_without_reading_files(harness, monkeypatch, subprocess_run):
     harness.linux = False
-    monkeypatch.setattr(diagnostic_service.system_info, "_is_linux", lambda: False)
+    monkeypatch.setattr(diagnostic_service.system_info, "_is_linux", Mock(return_value=False))
     reader = Mock(side_effect=AssertionError("Unsupported platform must not read files"))
     monkeypatch.setattr(diagnostic_service.system_info, "_read_os_release", reader)
 

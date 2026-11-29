@@ -1,6 +1,7 @@
 import json
 import math
 from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
 
 import pytest
 
@@ -151,9 +152,18 @@ def test_values_are_exported_with_exact_content():
 def test_order_of_lists_and_groups_is_preserved():
     data = snapshot_to_dict(make_snapshot())
 
-    assert [p["target"] for p in data["pings"]] == ["gateway", "localhost"]
-    assert [a["target"] for a in data["dns_addresses"]] == ["b.example", "a.example"]
-    assert [i["device"] for i in data["interfaces"]["value"]] == ["eth0", "lo"]
+    targets = []
+    for p in data["pings"]:
+        targets.append(p["target"])
+    assert targets == ["gateway", "localhost"]
+    targets = []
+    for a in data["dns_addresses"]:
+        targets.append(a["target"])
+    assert targets == ["b.example", "a.example"]
+    devices = []
+    for i in data["interfaces"]["value"]:
+        devices.append(i["device"])
+    assert devices == ["eth0", "lo"]
     assert data["dns_addresses"][0]["value"]["ipv4_addresses"] == ["1.1.1.1", "9.9.9.9"]
 
 
@@ -188,15 +198,19 @@ def test_every_collection_status_is_serialized_by_value(status):
             (issue("command_failed", "gateway"),), **timing(),
         )
     else:
-        extra = {} if status in (S.UNSUPPORTED, S.NOT_COLLECTED) else timing()
+        extra = timing()
+        if status in (S.UNSUPPORTED, S.NOT_COLLECTED):
+            extra = {}
         result = CollectionResult(
             "routing", "linux_routing", None, status, issues=(issue(issues_code[status]),), **extra,
         )
 
-    data = snapshot_to_dict(make_snapshot(routing=result) if result.operation_id == "routing"
-                            else make_snapshot(interfaces=result))
-
-    section = data["routing"] if result.operation_id == "routing" else data["interfaces"]
+    if result.operation_id == "routing":
+        data = snapshot_to_dict(make_snapshot(routing=result))
+        section = data["routing"]
+    else:
+        data = snapshot_to_dict(make_snapshot(interfaces=result))
+        section = data["interfaces"]
     assert section["status"] == status.value
     assert (section["value"] is None) == (status not in (S.COMPLETED, S.PARTIAL))
 
@@ -302,28 +316,88 @@ def test_answer_count_and_schema_version_stay_exact_ints():
     assert type(data["schema_version"]) is int and type(data["dns_latency"]["value"]["answer_count"]) is int
 
 
-@pytest.mark.parametrize(
-    "mutate",
-    [
-        lambda s: setattr(s.pings[0].value, "avg_rtt_ms", math.nan),
-        lambda s: setattr(s.pings[0].value, "avg_rtt_ms", math.inf),
-        lambda s: setattr(s.dns_latency.value, "dns_latency_ms", -math.inf),
-        lambda s: setattr(s, "duration_seconds", math.nan),
-        lambda s: setattr(s.routing, "value", NetworkInterface()),
-        lambda s: setattr(s.interfaces, "value", [NetworkInterface(), "eth0"]),
-        lambda s: setattr(s.pings[0].value, "execution_status", "completed"),
-        lambda s: setattr(s.dns_query.value, "hostname", StrText("example.com")),
-        lambda s: setattr(s.routing.value, "hostname", StrText("host")),
-        lambda s: setattr(s.pings[0].value, "packets_sent", True),
-        lambda s: setattr(s.listening_sockets.value[0], "local_port", 22),
-        lambda s: setattr(s.routing.value, "hostname", "bad\x00"),
-        lambda s: setattr(s, "snapshot_id", StrText(UUID4)),
-        lambda s: setattr(s.dns_addresses[0].value, "ipv4_addresses", ["1.1.1.1", None]),
-        lambda s: setattr(s.dns_addresses[0], "value", None),
-        lambda s: setattr(s, "pings", list(s.pings)),
-    ],
-    ids=range(16),
-)
+def set_nan_ping_average(snapshot):
+    snapshot.pings[0].value.avg_rtt_ms = math.nan
+
+
+def set_infinite_ping_average(snapshot):
+    snapshot.pings[0].value.avg_rtt_ms = math.inf
+
+
+def set_negative_infinite_dns_latency(snapshot):
+    snapshot.dns_latency.value.dns_latency_ms = -math.inf
+
+
+def set_nan_snapshot_duration(snapshot):
+    snapshot.duration_seconds = math.nan
+
+
+def set_interface_as_routing_value(snapshot):
+    snapshot.routing.value = NetworkInterface()
+
+
+def set_text_item_in_interfaces(snapshot):
+    snapshot.interfaces.value = [NetworkInterface(), "eth0"]
+
+
+def set_text_ping_execution_status(snapshot):
+    snapshot.pings[0].value.execution_status = "completed"
+
+
+def set_str_subclass_dns_hostname(snapshot):
+    snapshot.dns_query.value.hostname = StrText("example.com")
+
+
+def set_str_subclass_routing_hostname(snapshot):
+    snapshot.routing.value.hostname = StrText("host")
+
+
+def set_boolean_packets_sent(snapshot):
+    snapshot.pings[0].value.packets_sent = True
+
+
+def set_integer_local_port(snapshot):
+    snapshot.listening_sockets.value[0].local_port = 22
+
+
+def set_nul_routing_hostname(snapshot):
+    snapshot.routing.value.hostname = "bad\x00"
+
+
+def set_str_subclass_snapshot_id(snapshot):
+    snapshot.snapshot_id = StrText(UUID4)
+
+
+def set_none_ipv4_address(snapshot):
+    snapshot.dns_addresses[0].value.ipv4_addresses = ["1.1.1.1", None]
+
+
+def set_none_address_value(snapshot):
+    snapshot.dns_addresses[0].value = None
+
+
+def set_pings_as_list(snapshot):
+    snapshot.pings = list(snapshot.pings)
+
+
+@pytest.mark.parametrize("mutate", [
+    set_nan_ping_average,
+    set_infinite_ping_average,
+    set_negative_infinite_dns_latency,
+    set_nan_snapshot_duration,
+    set_interface_as_routing_value,
+    set_text_item_in_interfaces,
+    set_text_ping_execution_status,
+    set_str_subclass_dns_hostname,
+    set_str_subclass_routing_hostname,
+    set_boolean_packets_sent,
+    set_integer_local_port,
+    set_nul_routing_hostname,
+    set_str_subclass_snapshot_id,
+    set_none_ipv4_address,
+    set_none_address_value,
+    set_pings_as_list,
+])
 def test_snapshot_mutated_after_construction_is_rejected(mutate):
     snapshot = make_snapshot()
     mutate(snapshot)
@@ -347,7 +421,10 @@ class SnapshotSubclass(DiagnosticSnapshot):
 
 
 def test_snapshot_subclass_is_rejected():
-    values = {name: getattr(make_snapshot(), name) for name in SNAPSHOT_KEYS}
+    snapshot = make_snapshot()
+    values = {}
+    for name in SNAPSHOT_KEYS:
+        values[name] = getattr(snapshot, name)
 
     with pytest.raises(ValueError):
         snapshot_to_dict(SnapshotSubclass(**values))
@@ -383,7 +460,10 @@ def test_mutating_the_returned_dict_does_not_change_the_snapshot_or_later_export
 def collect_containers(node, found):
     if isinstance(node, (dict, list)):
         found.append(node)
-        for child in (node.values() if isinstance(node, dict) else node):
+        children = node
+        if isinstance(node, dict):
+            children = node.values()
+        for child in children:
             collect_containers(child, found)
     return found
 
@@ -395,7 +475,11 @@ def test_two_exports_share_no_mutable_containers():
     second = collect_containers(snapshot_to_dict(snapshot), [])
 
     assert first and len(first) == len(second)
-    assert not {id(item) for item in first} & {id(item) for item in second}
+    first_ids = set()
+    for item in first:
+        first_ids.add(id(item))
+    for item in second:
+        assert id(item) not in first_ids
 
 
 def test_export_shares_no_containers_with_the_snapshot_values():
@@ -418,28 +502,55 @@ def test_none_flags_numbers_and_counts_are_exported_as_none():
     data = snapshot_to_dict(make_snapshot(pings=(done("ping.gateway", "icmp_echo", "gateway", empty_ping),)))
 
     value = data["pings"][0]["value"]
-    assert [value[key] for key in list(value)[2:]] == [None] * 9
+    values = []
+    for key in list(value)[2:]:
+        values.append(value[key])
+    assert values == [None] * 9
 
 
-@pytest.mark.parametrize(
-    "mutate",
-    [
-        lambda s: setattr(s.pings[0].value, "reachable", 1),
-        lambda s: setattr(s.pings[0].value, "avg_rtt_ms", math.nan),
-        lambda s: setattr(s.pings[0].value, "avg_rtt_ms", "1.0"),
-        lambda s: setattr(s.pings[0].value, "execution_status", "completed"),
-        lambda s: setattr(s.pings[0], "started_at", "2026-01-01"),
-        lambda s: setattr(s.dns_addresses[0].value, "ipv4_addresses", "1.1.1.1"),
-        lambda s: setattr(s.dns_addresses[0].value, "ipv6_addresses", None),
-        lambda s: setattr(s, "snapshot_id", 5),
-        lambda s: setattr(s.pings[0].value, "packets_sent", MAX_SAFE + 1),
-    ],
-    ids=range(9),
-)
+def set_integer_reachable(snapshot):
+    snapshot.pings[0].value.reachable = 1
+
+
+def set_text_ping_average(snapshot):
+    snapshot.pings[0].value.avg_rtt_ms = "1.0"
+
+
+def set_text_started_at(snapshot):
+    snapshot.pings[0].started_at = "2026-01-01"
+
+
+def set_text_ipv4_addresses(snapshot):
+    snapshot.dns_addresses[0].value.ipv4_addresses = "1.1.1.1"
+
+
+def set_none_ipv6_addresses(snapshot):
+    snapshot.dns_addresses[0].value.ipv6_addresses = None
+
+
+def set_integer_snapshot_id(snapshot):
+    snapshot.snapshot_id = 5
+
+
+def set_unsafe_packets_sent(snapshot):
+    snapshot.pings[0].value.packets_sent = MAX_SAFE + 1
+
+
+@pytest.mark.parametrize("mutate", [
+    set_integer_reachable,
+    set_nan_ping_average,
+    set_text_ping_average,
+    set_text_ping_execution_status,
+    set_text_started_at,
+    set_text_ipv4_addresses,
+    set_none_ipv6_addresses,
+    set_integer_snapshot_id,
+    set_unsafe_packets_sent,
+])
 def test_primitive_checks_reject_bad_values_even_if_model_validation_is_bypassed(monkeypatch, mutate):
     snapshot = make_snapshot()
     mutate(snapshot)
-    monkeypatch.setattr(DiagnosticSnapshot, "validate", lambda self: None)
+    monkeypatch.setattr(DiagnosticSnapshot, "validate", Mock(return_value=None))
 
     with pytest.raises(ValueError):
         snapshot_to_dict(snapshot)
@@ -465,7 +576,7 @@ class BadIsoformat(datetime):
 def test_timestamp_text_must_be_a_str_even_for_a_datetime_subclass(monkeypatch):
     snapshot = make_snapshot()
     snapshot.pings[0].started_at = BadIsoformat(2026, 1, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(DiagnosticSnapshot, "validate", lambda self: None)
+    monkeypatch.setattr(DiagnosticSnapshot, "validate", Mock(return_value=None))
 
     with pytest.raises(ValueError):
         snapshot_to_dict(snapshot)
@@ -477,7 +588,7 @@ def test_duration_above_the_safe_range_is_rejected_by_validation_and_by_the_seri
     snapshot.duration_seconds = MAX_SAFE + 1
     with pytest.raises(ValueError):
         snapshot_to_dict(snapshot)
-    monkeypatch.setattr(DiagnosticSnapshot, "validate", lambda self: None)
+    monkeypatch.setattr(DiagnosticSnapshot, "validate", Mock(return_value=None))
     with pytest.raises(ValueError):
         snapshot_to_dict(snapshot)
 
@@ -504,5 +615,6 @@ def test_export_revalidates_the_optional_system_observation_type():
     snapshot = make_snapshot()
     snapshot.system_info = object()
 
-    with pytest.raises(ValueError, match="SystemInfo"):
+    with pytest.raises(ValueError) as caught:
         snapshot_to_dict(snapshot)
+    assert "SystemInfo" in str(caught.value)

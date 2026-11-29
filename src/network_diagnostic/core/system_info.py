@@ -7,7 +7,6 @@ the same safe file reading.
 import errno
 import os
 import platform
-import re
 import stat
 import sys
 
@@ -15,6 +14,7 @@ from network_diagnostic.core.models import (
     RESOLV_CONF_LINK_TARGETS, RESOLV_CONF_PATH, SystemInfo, SystemInfoIssue, is_valid_distribution_id,
     is_valid_system_text,
 )
+from network_diagnostic.core.validation import ASCII_DIGITS, has_only_characters
 
 
 SYSTEM_OS_RELEASE = "/etc/os-release"
@@ -31,19 +31,13 @@ _RELEASE_FIELDS = {
     "VERSION_CODENAME": "distribution_codename",
     "ID_LIKE": "distribution_id_like",
 }
-_UNAME_FIELDS = {
-    "sysname": "operating_system",
-    "release": "kernel_release",
-    "version": "kernel_version",
-    "machine": "architecture",
-    "nodename": "hostname",
-}
-_RELEASE_KEY = re.compile(r"[A-Z][A-Z0-9_]*")
-_SINGLE_QUOTED = re.compile(r"'([^']*)'")
-_DOUBLE_QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
-_BARE_VALUE = re.compile(r"""(?:[^'"\\\s]|\\.)*""")
-_DOUBLE_ESCAPE = re.compile(r'\\([\\$"`])')
-_BARE_ESCAPE = re.compile(r"\\(.)")
+
+
+def _is_release_key(key: str) -> bool:
+    uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    if not key or key[0] not in uppercase:
+        return False
+    return has_only_characters(key, uppercase + ASCII_DIGITS + "_")
 
 
 class UnsafeFileError(Exception):
@@ -185,15 +179,39 @@ def read_resolv_conf() -> tuple[str, str]:
 
 
 def _parse_value(value: str) -> str | None:
-    single = _SINGLE_QUOTED.fullmatch(value)
-    if single is not None:
-        return single[1]
-    double = _DOUBLE_QUOTED.fullmatch(value)
-    if double is not None:
-        return _DOUBLE_ESCAPE.sub(r"\1", double[1])
-    if _BARE_VALUE.fullmatch(value) is not None:
-        return _BARE_ESCAPE.sub(r"\1", value)
-    return None
+    """Read the existing assignment syntax without shell evaluation."""
+    if value.startswith("'"):
+        if len(value) < 2 or not value.endswith("'") or "'" in value[1:-1]:
+            return None
+        return value[1:-1]
+
+    double_quoted = value.startswith('"')
+    text = value
+    if double_quoted:
+        if len(value) < 2 or not value.endswith('"'):
+            return None
+        text = value[1:-1]
+
+    characters = []
+    position = 0
+    while position < len(text):
+        character = text[position]
+        if character == "\\":
+            position += 1
+            if position == len(text) or text[position] == "\n":
+                return None
+            escaped_character = text[position]
+            if double_quoted and escaped_character not in '\\$"`':
+                characters.append("\\")
+            characters.append(escaped_character)
+        elif character == '"':
+            return None
+        elif not double_quoted and (character == "'" or character.isspace()):
+            return None
+        else:
+            characters.append(character)
+        position += 1
+    return "".join(characters)
 
 
 def _parse_os_release(text: str) -> tuple[dict[str, str], bool]:
@@ -205,7 +223,7 @@ def _parse_os_release(text: str) -> tuple[dict[str, str], bool]:
         if not line or line.startswith("#"):
             continue
         key, separator, raw = line.partition("=")
-        if not separator or _RELEASE_KEY.fullmatch(key) is None:
+        if not separator or not _is_release_key(key):
             malformed = True
             continue
         value = _parse_value(raw)
@@ -236,7 +254,9 @@ def _release_fields(values: dict, issues: list[SystemInfoIssue]) -> None:
         issues.append(SystemInfoIssue("os_release", "unsafe_file"))
         return
     except OSError as error:
-        code = "unsafe_file" if error.errno == errno.ELOOP else "read_failed"
+        code = "read_failed"
+        if error.errno == errno.ELOOP:
+            code = "unsafe_file"
         issues.append(SystemInfoIssue("os_release", code))
         return
 
@@ -253,7 +273,12 @@ def _release_fields(values: dict, issues: list[SystemInfoIssue]) -> None:
             continue
         if key == "ID_LIKE":
             identifiers = tuple(value.split())
-            if not identifiers or not all(is_valid_distribution_id(item) for item in identifiers):
+            valid_identifiers = bool(identifiers)
+            for identifier in identifiers:
+                if not is_valid_distribution_id(identifier):
+                    valid_identifiers = False
+                    break
+            if not valid_identifiers:
                 issues.append(SystemInfoIssue(field, "invalid_value"))
                 continue
             values[field] = identifiers
@@ -284,8 +309,11 @@ def collect_system_info() -> SystemInfo:
     except OSError:
         issues.append(SystemInfoIssue("uname", "read_failed"))
     else:
-        for source, field in _UNAME_FIELDS.items():
-            _set_system_field(values, issues, field, getattr(uname, source))
+        _set_system_field(values, issues, "operating_system", uname.sysname)
+        _set_system_field(values, issues, "kernel_release", uname.release)
+        _set_system_field(values, issues, "kernel_version", uname.version)
+        _set_system_field(values, issues, "architecture", uname.machine)
+        _set_system_field(values, issues, "hostname", uname.nodename)
 
     _set_system_field(values, issues, "python_version", platform.python_version())
     _release_fields(values, issues)

@@ -156,8 +156,9 @@ def test_run_command_rejects_zero_when_not_allowed(subprocess_run):
     subprocess_run.side_effect = None
     subprocess_run.return_value = subprocess.CompletedProcess([], 0, "", "")
 
-    with pytest.raises(CommandExecutionError, match="^getent failed: exit code 0$"):
+    with pytest.raises(CommandExecutionError) as caught:
         command_runner.run_command(VALID_ARGUMENTS["getent"], allowed_codes=(2,))
+    assert str(caught.value) == "getent failed: exit code 0"
 
 
 @pytest.mark.parametrize("original, error_type, message", [
@@ -246,24 +247,27 @@ def test_command_error_can_be_created_with_message_only():
 
 @pytest.mark.parametrize("arguments", ["hostname", [], [1], [""], None, ("hostname",)])
 def test_run_command_rejects_invalid_argument_lists_before_execution(arguments, subprocess_run):
-    with pytest.raises(ValidationError, match="arguments must be a non-empty list"):
+    with pytest.raises(ValidationError) as caught:
         command_runner.run_command(arguments)
+    assert "arguments must be a non-empty list" in str(caught.value)
 
     subprocess_run.assert_not_called()
 
 
 @pytest.mark.parametrize("timeout", [None, 0, -1, float("inf"), float("nan"), "10", True, False, 10 ** 400])
 def test_run_command_rejects_missing_or_invalid_timeout(timeout, subprocess_run):
-    with pytest.raises(ValidationError, match="timeout must be"):
+    with pytest.raises(ValidationError) as caught:
         command_runner.run_command(["hostname"], timeout=timeout)
+    assert "timeout must be" in str(caught.value)
 
     subprocess_run.assert_not_called()
 
 
 @pytest.mark.parametrize("arguments", [["hostname\0"], ["ping", "-c", "3", "127.0.0.1\0"]])
 def test_run_command_rejects_nul_characters_before_execution(arguments, subprocess_run):
-    with pytest.raises(ValidationError, match="arguments must not contain NUL"):
+    with pytest.raises(ValidationError) as caught:
         command_runner.run_command(arguments)
+    assert "arguments must not contain NUL" in str(caught.value)
 
     subprocess_run.assert_not_called()
 
@@ -294,16 +298,18 @@ def test_run_command_allows_empty_later_arguments_and_spaces(monkeypatch, subpro
 
 
 def test_shared_fixture_blocks_unconfigured_command_execution(subprocess_run):
-    with pytest.raises(AssertionError, match="Real system commands are forbidden"):
+    with pytest.raises(AssertionError) as caught:
         command_runner.run_command(["hostname"])
+    assert "Real system commands are forbidden" in str(caught.value)
 
     subprocess_run.assert_called_once()
 
 
 @pytest.mark.parametrize("timeout", [60.000001, 61, 1e7, 10 ** 8, 1e300])
 def test_run_command_rejects_timeout_above_maximum_before_execution(timeout, subprocess_run):
-    with pytest.raises(ValidationError, match="timeout must be"):
+    with pytest.raises(ValidationError) as caught:
         command_runner.run_command(["hostname"], timeout=timeout)
+    assert "timeout must be" in str(caught.value)
 
     subprocess_run.assert_not_called()
 
@@ -364,7 +370,10 @@ def test_command_policies_pin_the_allowlist_and_limits():
 
     policies = command_runner.COMMAND_POLICIES
 
-    assert {name: (p.max_timeout, p.max_stdout_bytes) for name, p in policies.items()} == expected
+    limits = {}
+    for name, policy in policies.items():
+        limits[name] = (policy.max_timeout, policy.max_stdout_bytes)
+    assert limits == expected
     assert command_runner.MAX_STDERR_BYTES == 64 * 1024
     assert command_runner.MAX_TOTAL_OUTPUT_BYTES == 4 * 1024 * 1024
     assert command_runner.TRUSTED_DIRECTORIES == ("/usr/bin", "/usr/sbin", "/bin", "/sbin")
@@ -378,8 +387,9 @@ def test_command_policies_pin_the_allowlist_and_limits():
 def test_privilege_escalation_and_shell_commands_are_never_allowlisted(name, subprocess_run):
     assert name not in command_runner.COMMAND_POLICIES
 
-    with pytest.raises(ValidationError, match="Command is not allowed"):
+    with pytest.raises(ValidationError) as caught:
         command_runner.run_command([name, "ip", "-4", "route"])
+    assert "Command is not allowed" in str(caught.value)
 
     subprocess_run.assert_not_called()
 
@@ -391,8 +401,9 @@ def test_command_must_be_an_exact_bare_allowlist_name(name, monkeypatch, subproc
     resolver = Mock(side_effect=AssertionError("Resolver must not run for rejected commands"))
     monkeypatch.setattr(command_runner, "_resolve_executable", resolver)
 
-    with pytest.raises(ValidationError, match="Command is not allowed"):
+    with pytest.raises(ValidationError) as caught:
         command_runner.run_command([name, "-4", "route"])
+    assert "Command is not allowed" in str(caught.value)
 
     resolver.assert_not_called()
     subprocess_run.assert_not_called()
@@ -498,10 +509,12 @@ def test_shell_metacharacters_and_embedded_options_never_reach_execution(argumen
 
 @pytest.mark.parametrize("bad", ["\n", "\t", "\r", "\x01", "\x1b", "\x1f", "\x7f"])
 def test_run_command_rejects_control_characters_in_any_argument(bad, subprocess_run):
-    with pytest.raises(ValidationError, match="control characters"):
+    with pytest.raises(ValidationError) as caught:
         command_runner.run_command(["getent", "hosts", f"example{bad}.com"])
-    with pytest.raises(ValidationError, match="control characters"):
+    assert "control characters" in str(caught.value)
+    with pytest.raises(ValidationError) as caught:
         command_runner.run_command([f"hostname{bad}"])
+    assert "control characters" in str(caught.value)
 
     subprocess_run.assert_not_called()
 
@@ -611,8 +624,9 @@ def test_output_limit_error_from_the_seam_is_completed_with_call_context(subproc
 def test_run_command_does_not_map_unexpected_exceptions(subprocess_run):
     subprocess_run.side_effect = RuntimeError("programming error")
 
-    with pytest.raises(RuntimeError, match="programming error"):
+    with pytest.raises(RuntimeError) as caught:
         command_runner.run_command(["hostname"])
+    assert "programming error" in str(caught.value)
 
 
 def test_run_command_does_not_resolve_commands_through_the_environment_path(monkeypatch, subprocess_run):
@@ -655,8 +669,9 @@ def test_error_detail_falls_back_to_the_exit_code_for_blank_stderr(stderr_text, 
     subprocess_run.side_effect = None
     subprocess_run.return_value = completed(5, "", stderr_text)
 
-    with pytest.raises(CommandExecutionError, match="^ip failed: exit code 5$") as caught:
+    with pytest.raises(CommandExecutionError) as caught:
         command_runner.run_command(["ip", "-4", "route"])
+    assert str(caught.value) == "ip failed: exit code 5"
 
     assert caught.value.reason == "exit code 5"
 
@@ -697,7 +712,10 @@ def test_terminate_group_still_sends_sigkill_when_the_grace_wait_is_interrupted(
     with pytest.raises(KeyboardInterrupt):
         command_runner._terminate_group(process)
 
-    assert [call.args[1] for call in killpg.call_args_list] == [
+    signals = []
+    for killpg_call in killpg.call_args_list:
+        signals.append(killpg_call.args[1])
+    assert signals == [
         command_runner.signal.SIGTERM, command_runner.signal.SIGKILL,
     ]
 
@@ -708,12 +726,15 @@ def test_terminate_group_still_sends_sigkill_when_the_grace_wait_is_interrupted(
 # ---------------------------------------------------------------------------
 
 def test_shared_guard_blocks_real_processes_and_process_group_signals():
-    with pytest.raises(AssertionError, match="Real processes are forbidden"):
+    with pytest.raises(AssertionError) as caught:
         command_runner.subprocess.Popen(["hostname"])
-    with pytest.raises(AssertionError, match="forbidden"):
+    assert "Real processes are forbidden" in str(caught.value)
+    with pytest.raises(AssertionError) as caught:
         command_runner.subprocess.run(["hostname"])
-    with pytest.raises(AssertionError, match="forbidden"):
+    assert "forbidden" in str(caught.value)
+    with pytest.raises(AssertionError) as caught:
         command_runner.os.killpg(os.getpgrp(), 0)
+    assert "forbidden" in str(caught.value)
 
 
 def test_shared_guard_resolves_commands_without_touching_the_file_system():
@@ -789,8 +810,9 @@ def test_terminate_group_hands_an_unkillable_process_to_a_daemon_reaper_thread(g
 
 
 def test_not_allowed_command_message_shows_only_a_bounded_prefix_of_the_name(subprocess_run):
-    with pytest.raises(ValidationError, match="Command is not allowed") as caught:
+    with pytest.raises(ValidationError) as caught:
         command_runner.run_command(["x" * 400])
+    assert "Command is not allowed" in str(caught.value)
 
     assert len(str(caught.value)) < 200
     subprocess_run.assert_not_called()

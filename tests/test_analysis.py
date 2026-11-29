@@ -230,8 +230,18 @@ def test_get_known_ports_contains_service_suggestions():
     assert result[3306] == "MySQL / MariaDB"
     assert result[51820] == "WireGuard (common default)"
     assert 65000 not in result
-    assert all(isinstance(port, int) and 1 <= port <= 65535 for port in result)
-    assert all(isinstance(service, str) and service for service in result.values())
+    all_values_match = True
+    for port_item in result:
+        if not (isinstance(port_item, int) and 1 <= port_item <= 65535):
+            all_values_match = False
+            break
+    assert all_values_match
+    all_values_match_2 = True
+    for service_item in result.values():
+        if not (isinstance(service_item, str) and service_item):
+            all_values_match_2 = False
+            break
+    assert all_values_match_2
 
 
 def test_get_known_ports_returns_an_independent_dictionary():
@@ -297,10 +307,12 @@ def test_analyze_open_ports_accepts_port_range_limits(port, service):
 
 @pytest.mark.parametrize("value", [-1, -0.001, float("nan"), float("inf"), float("-inf")])
 def test_latency_classifiers_reject_negative_or_non_finite_measurements(value):
-    with pytest.raises(ValueError, match="latency must be a finite non-negative number"):
+    with pytest.raises(ValueError) as caught_error:
         analysis.dns_latency_analyzation(DnsLatencyResult(dns_latency_ms=value))
-    with pytest.raises(ValueError, match="latency must be a finite non-negative number"):
+    assert 'latency must be a finite non-negative number' in str(caught_error.value)
+    with pytest.raises(ValueError) as caught_error_2:
         analysis.ping_latency_analyzation(PingResult(avg_rtt_ms=value))
+    assert 'latency must be a finite non-negative number' in str(caught_error_2.value)
 
 
 @pytest.mark.parametrize("minimum, maximum, message", [
@@ -310,8 +322,9 @@ def test_latency_classifiers_reject_negative_or_non_finite_measurements(value):
     (float("nan"), 10, "latency must be a finite non-negative number"),
 ])
 def test_analyze_jitter_rejects_reversed_negative_or_non_finite_measurements(minimum, maximum, message):
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError) as caught_error_3:
         analysis.analyze_jitter(minimum, maximum)
+    assert message in str(caught_error_3.value)
 
 
 # --- Phase 10 regressions -----------------------------------------------------

@@ -1061,6 +1061,28 @@ The test dependencies (pytest, pytest-cov) are listed only in `requirements-dev.
 They are not package metadata, and the Dockerfile installs them from that file.
 pytest and coverage settings are in `pyproject.toml`.
 
+### Coding standards
+
+All Python in this project (package, tests, and `.github/scripts`) is kept deliberately
+simple. Since phase 14C.8 the following are not used:
+
+- regular expressions (the `re` module, third-party regex libraries, pytest's `match=`
+  argument, regex assertion methods),
+- lambda functions, conditional expressions (`a if condition else b`), list, dictionary
+  and set comprehensions, generator expressions, and the walrus operator,
+- `eval` and `exec`.
+
+Use plain functions, `for`/`while` loops, `if`/`elif`/`else`, string methods (`split`,
+`partition`, `strip`, `startswith`, ...), and the standard library. ASCII character rules
+use `validation.has_only_characters` instead of `str.isdigit()` or `str.isalnum()`, which
+also accept non-ASCII characters. Tests check error messages with plain string
+comparisons and use `unittest.mock.Mock(return_value=...)` instead of lambdas.
+
+`tests/test_architecture.py` enforces these rules with the `ast` module and reports the
+file, line, and rule of every violation. The check is static: it does not see names built
+at run time, and it does not inspect the standard library or other dependencies, which
+may use regular expressions internally.
+
 ## Testing
 
 Tests import the installed package (`network_diagnostic`). The `src` layout keeps the
@@ -1144,6 +1166,8 @@ Service layer tests in `tests/test_diagnostic_service.py` mock engine functions 
 subprocess calls. Architecture tests check that the service layer imports only engine
 modules, never prints, prompts, or starts processes, and that neither the engine
 imports the service layer nor the CLI imports engine modules directly.
+Coding-standard tests parse every package, test, and CI helper script and fail on the
+constructs listed in [Coding standards](#coding-standards).
 
 ## Validation
 

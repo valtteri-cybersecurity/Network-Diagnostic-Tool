@@ -62,9 +62,15 @@ def analyze_open_ports(open_port_data: list[ListeningSocket]) -> list[ServiceInf
         elif protocol == "UDP" and port in TCP_ONLY_SERVICE_PORTS:
             service_name = "UNKNOWN"
 
+        shown_protocol = "UNKNOWN"
+        if row.protocol is not None:
+            shown_protocol = row.protocol
+        local_address = "UNKNOWN"
+        if row.local_address is not None:
+            local_address = row.local_address
         services.append(ServiceInfo(
-            protocol=row.protocol if row.protocol is not None else "UNKNOWN",
-            local_address=row.local_address if row.local_address is not None else "UNKNOWN",
+            protocol=shown_protocol,
+            local_address=local_address,
             port=port, service_name=service_name,
         ))
 

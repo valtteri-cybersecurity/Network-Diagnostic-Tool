@@ -10,6 +10,24 @@ P3 = virheellisen tai poikkeavan syötteen validointipuute. Ei havaittuja P0/P1-
 Avoimia numeroituja ongelmia ei tällä hetkellä ole. Jäljellä olevat rajaukset on kuvattu
 tiedoston lopussa.
 
+## Vaihe 14C.8: Yksinkertaisen Pythonin refaktorointi
+
+- Kaikki regex-toteutukset (30 käännettyä lauseketta, 2 suoraa `re`-kutsua, 84 pytestin
+  `match=`-argumenttia ja yksi käsin tehty regex-escape) on korvattu merkkijonometodeilla,
+  merkkijoukkotarkistuksilla ja tavallisilla vertailuilla. Kielletyt rakenteet (66 ternarya,
+  248 lambdaa, 142 comprehensionia, 62 generator expressionia) on poistettu.
+- Toiminnallinen vastaavuus todennettiin ajamalla uusi testisarja lähtöcommitin
+  tuotantokoodia vastaan (kaikki käyttäytymistestit läpäisivät) sekä noin 120 000 syötteen
+  erotestillä vanhaa ja uutta toteutusta vastaan. Uusia toiminnallisia virheitä ei löytynyt.
+- Pysyvä valvonta: `tests/test_architecture.py`:n AST-tyylitestit. Rajoitus: staattinen
+  tarkistus ei näe ajonaikaisesti muodostettuja nimiä (esimerkiksi `getattr` tai
+  merkkijonoista koottu moduulinimi) eikä tarkista standardikirjaston tai riippuvuuksien
+  sisäistä regexin käyttöä (esimerkiksi `fnmatch`/`Path.glob` testeissä), mikä on sallittua.
+- Asennetun wheelin testikopiossa ei ole `.github/scripts`-hakemistoa, joten apuskriptit
+  tarkistetaan vain repositoriossa ajettaessa (tavallinen ja coverage-CI-ajo).
+- Paikallisesti oli saatavilla vain Python 3.12; 3.11, 3.13 ja 3.14 todennetaan etä-CI:ssä.
+  Raportti: paikallinen `docs/reports/phase-14c.8-python-simplicity-refactoring.md`.
+
 ## Vaihe 14C.7: CI-korjaukset ja hyväksyntä
 
 - IPv4-mapped IPv6 -osoitteen kovakoodattu tekstiodotus on korjattu vertaamaan

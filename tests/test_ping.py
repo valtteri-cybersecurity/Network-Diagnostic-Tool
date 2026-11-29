@@ -262,7 +262,10 @@ def test_run_ping_diagnostic_returns_measurements_and_calls_analyzers(
     latency.assert_called_once_with(report)
     assert result.rtt_range_analysis == "Good"
     assert result.latency_analysis == "OK"
-    assert result.packet_loss_status is (PacketLossStatus.NO_LOSS if loss == 0 else PacketLossStatus.PARTIAL_LOSS)
+    expected_status = PacketLossStatus.PARTIAL_LOSS
+    if loss == 0:
+        expected_status = PacketLossStatus.NO_LOSS
+    assert result.packet_loss_status is expected_status
     assert result.error is None
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -368,8 +371,9 @@ def test_run_ping_reports_error_code_with_stdout_without_stderr(subprocess_run):
     subprocess_run.side_effect = None
     subprocess_run.return_value = subprocess.CompletedProcess([], 2, "PING example.com\n", "")
 
-    with pytest.raises(CommandExecutionError, match="ping failed: exit code 2") as caught:
+    with pytest.raises(CommandExecutionError) as caught:
         ping._run_ping("example.com")
+    assert "ping failed: exit code 2" in str(caught.value)
 
     assert caught.value.stdout == "PING example.com\n"
     assert caught.value.return_code == 2
@@ -615,8 +619,9 @@ def test_ping_gateway_distinguishes_missing_route_from_route_without_gateway(rou
     monkeypatch.setattr(ping, "get_ip_route", Mock(return_value=routes))
     monkeypatch.setattr(ping, "_run_ping", run_ping)
 
-    with pytest.raises(DiagnosticError, match="^" + message.replace(".", r"\.") + "$"):
+    with pytest.raises(DiagnosticError) as caught:
         ping.ping_gateway()
+    assert str(caught.value) == message
 
     run_ping.assert_not_called()
 

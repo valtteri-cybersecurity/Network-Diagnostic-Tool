@@ -224,8 +224,12 @@ def display_ping_report(result: PingResult) -> None:
         print(f"{'cause':<20}: {cause}")
 
     print()
-    latency = result.latency_analysis if result.latency_analysis is not None else "Not available"
-    rtt_range = result.rtt_range_analysis if result.rtt_range_analysis is not None else "Not available"
+    latency = "Not available"
+    if result.latency_analysis is not None:
+        latency = result.latency_analysis
+    rtt_range = "Not available"
+    if result.rtt_range_analysis is not None:
+        rtt_range = result.rtt_range_analysis
     print(f"{'Latency analysis':<20}: {latency}")
     print(f"{'RTT range analysis':<20}: {rtt_range}")
     print()
@@ -235,7 +239,10 @@ def dns_query_output(result: DnsQueryResult):
     dns_output_header("HOSTNAME RESOLUTION TEST")
     status = "UNKNOWN"
     if result.resolved is not None:
-        status = "OK" if result.resolved else "FAILED"
+        if result.resolved:
+            status = "OK"
+        else:
+            status = "FAILED"
 
     print(f"Hostname  : {result.hostname or 'Unknown'}")
     print(f"Execution : {result.execution_status.value}")
@@ -250,7 +257,12 @@ def dns_query_output(result: DnsQueryResult):
 def dns_latency_output(result: DnsLatencyResult, analysis: Optional[LatencyAnalysis] = None):
     dns_output_header("DNS LATENCY TEST")
     latency = result.dns_latency_ms
-    resolved = "Unknown" if result.resolved is None else ("Yes" if result.resolved else "No")
+    resolved = "Unknown"
+    if result.resolved is not None:
+        if result.resolved:
+            resolved = "Yes"
+        else:
+            resolved = "No"
     print(f"Hostname  : {result.hostname or 'Unknown'}")
     print(f"Execution : {result.execution_status.value}")
     print(f"DNS status: {result.dns_status or 'UNKNOWN'}")
@@ -265,7 +277,9 @@ def dns_latency_output(result: DnsLatencyResult, analysis: Optional[LatencyAnaly
         print()
         return
 
-    status = analysis.status if analysis is not None else "UNKNOWN"
+    status = "UNKNOWN"
+    if analysis is not None:
+        status = analysis.status
     descriptions = {
         "EXCELLENT": "Excellent - very fast DNS response",
         "GOOD": "Good - fast DNS response",
@@ -394,10 +408,18 @@ def display_open_ports(open_port_data: list[ListeningSocket]):
     print("-" * len(header))
 
     for item in open_port_data:
-        protocol = printable(item.protocol) if item.protocol is not None else "UNKNOWN"
-        state = printable(item.state) if item.state is not None else "UNKNOWN"
-        address = item.local_address if item.local_address is not None else "UNKNOWN"
-        port = item.local_port if item.local_port is not None else "UNKNOWN"
+        protocol = "UNKNOWN"
+        if item.protocol is not None:
+            protocol = printable(item.protocol)
+        state = "UNKNOWN"
+        if item.state is not None:
+            state = printable(item.state)
+        address = "UNKNOWN"
+        if item.local_address is not None:
+            address = item.local_address
+        port = "UNKNOWN"
+        if item.local_port is not None:
+            port = item.local_port
 
         print(
             f"{protocol:<{protocol_width}}"
@@ -436,10 +458,18 @@ def display_known_services(services: list[ServiceInfo]):
     print("-" * len(header))
 
     for item in services:
-        protocol = printable(item.protocol) if item.protocol is not None else "UNKNOWN"
-        address = item.local_address if item.local_address is not None else "UNKNOWN"
-        port = item.port if item.port is not None else "UNKNOWN"
-        service = item.service_name if item.service_name is not None else "UNKNOWN"
+        protocol = "UNKNOWN"
+        if item.protocol is not None:
+            protocol = printable(item.protocol)
+        address = "UNKNOWN"
+        if item.local_address is not None:
+            address = item.local_address
+        port = "UNKNOWN"
+        if item.port is not None:
+            port = item.port
+        service = "UNKNOWN"
+        if item.service_name is not None:
+            service = item.service_name
 
         print(
             f"{protocol:<{protocol_width}}"
@@ -464,7 +494,10 @@ def display_routing_table(
     print("-" * len(title))
     print()
 
-    print("Hostname :", printable(hostname) if hostname else "Unavailable")
+    shown_hostname = "Unavailable"
+    if hostname:
+        shown_hostname = printable(hostname)
+    print("Hostname :", shown_hostname)
     print("Interface:", interface or "Unavailable")
     print("IP       :", ip_address or "Unavailable")
     print("Gateway  :", gateway or "Unavailable")
@@ -493,10 +526,18 @@ def display_network_interface_status(interface_data: list[NetworkInterface]):
         return
 
     for item in interface_data:
-        device = printable(item.device) if item.device is not None else "UNKNOWN"
-        interface_type = printable(item.interface_type) if item.interface_type is not None else "UNKNOWN"
-        state = printable(item.state) if item.state is not None else "UNKNOWN"
-        connection = printable(item.connection) if item.connection else "--"
+        device = "UNKNOWN"
+        if item.device is not None:
+            device = printable(item.device)
+        interface_type = "UNKNOWN"
+        if item.interface_type is not None:
+            interface_type = printable(item.interface_type)
+        state = "UNKNOWN"
+        if item.state is not None:
+            state = printable(item.state)
+        connection = "--"
+        if item.connection:
+            connection = printable(item.connection)
         print(f"Device    : {device}")
         print(f"Type      : {interface_type}")
         print(f"State     : {state}")
