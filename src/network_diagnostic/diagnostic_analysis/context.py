@@ -229,4 +229,6 @@ def has_default_route(routing: CollectionResult) -> Optional[bool]:
     """
     if not is_field_usable(routing, "routes") or not is_field_usable(routing, "interface"):
         return None
+    if routing.value.routes is None:
+        return None
     return routing.value.interface is not None

@@ -1,6 +1,6 @@
 """Production analysis rules, listed explicitly in their execution order.
 
-RULESET_VERSION identifies this rule tuple in an AnalysisReport. It is not the
+RULESET_VERSION identifies the analysis and correlation rules in an AnalysisReport. It is not the
 package release version, the snapshot schema version or an export version.
 Change it whenever a rule is added, removed, reordered or changes its
 evaluations, findings or texts, and update RULESET_LIMITATIONS with it.
@@ -16,6 +16,15 @@ from network_diagnostic.diagnostic_analysis.rules.icmp import (
     evaluate_external_icmp_no_response, evaluate_gateway_icmp_no_response, evaluate_icmp_errors_observed,
     evaluate_loopback_icmp_no_response, evaluate_partial_packet_loss,
 )
+from network_diagnostic.diagnostic_analysis.rules.interface_ip import (
+    evaluate_inconsistent_interface_state, evaluate_ipv4_link_local, evaluate_ipv6_address_state,
+    evaluate_ipv6_link_local, evaluate_link_without_lower_up, evaluate_named_loopback_state,
+    evaluate_special_address_scope,
+)
+from network_diagnostic.diagnostic_analysis.rules.routing import (
+    evaluate_ipv4_default_absent, evaluate_ipv4_default_present, evaluate_ipv4_route_interface,
+    evaluate_ipv4_route_summary, evaluate_ipv4_special_defaults, evaluate_multiple_ipv4_defaults,
+)
 from network_diagnostic.diagnostic_analysis.rules.sockets import (
     evaluate_ipv4_wildcard_socket, evaluate_ipv6_wildcard_socket, evaluate_non_loopback_socket,
 )
@@ -27,7 +36,7 @@ from network_diagnostic.diagnostic_analysis.rules.system import (
     evaluate_time_budget_exhausted, evaluate_unavailable_diagnostic_tool, evaluate_untrusted_diagnostic_tool,
 )
 
-RULESET_VERSION = "0.3.0"
+RULESET_VERSION = "0.6.0"
 
 ANALYSIS_RULES = (
     RuleDefinition("SYS_001", evaluate_technical_collection_failure),
@@ -59,17 +68,43 @@ ANALYSIS_RULES = (
     RuleDefinition("SEC_001", evaluate_ipv4_wildcard_socket),
     RuleDefinition("SEC_002", evaluate_ipv6_wildcard_socket),
     RuleDefinition("SEC_003", evaluate_non_loopback_socket),
+    # Phase 16.2: Interface & IP Analysis.
+    RuleDefinition("IFACE_001", evaluate_link_without_lower_up),
+    RuleDefinition("IFACE_002", evaluate_inconsistent_interface_state),
+    RuleDefinition("IFACE_003", evaluate_named_loopback_state),
+    RuleDefinition("IP_001", evaluate_ipv4_link_local),
+    RuleDefinition("IP_002", evaluate_ipv6_link_local),
+    RuleDefinition("IP_003", evaluate_ipv6_address_state),
+    RuleDefinition("IP_004", evaluate_special_address_scope),
+    # Phase 16.3: Routing.
+    RuleDefinition("ROUTE_001", evaluate_ipv4_default_present),
+    RuleDefinition("ROUTE_002", evaluate_ipv4_default_absent),
+    RuleDefinition("ROUTE_003", evaluate_multiple_ipv4_defaults),
+    RuleDefinition("ROUTE_004", evaluate_ipv4_route_summary),
+    RuleDefinition("ROUTE_005", evaluate_ipv4_route_interface),
+    RuleDefinition("ROUTE_006", evaluate_ipv4_special_defaults),
 )
 
 # What this ruleset does not cover; reported in every AnalysisReport it produces.
 RULESET_LIMITATIONS = (
     "The rules cover the snapshot collection (SYS), ICMP responses, packet loss and ICMP errors (NET), DNS "
-    "lookups and responses (DNS), cumulative interface error and drop counters (LINK) and socket bindings "
-    "(SEC). Each rule reports its own observation; no root cause is correlated across rules.",
+    "lookups and responses (DNS), cumulative interface error and drop counters (LINK), socket bindings "
+    "(SEC), kernel interface state (IFACE), local addresses (IP) and IPv4 main-table default routes (ROUTE). "
+    "Individual rules report their own observations. CORR rules link compatible findings with traceable evidence.",
     "Round-trip times, RTT ranges and DNS response times are not judged: no accepted comparison basis "
     "exists for them, so NET_007, NET_008 and DNS_003 are not part of this ruleset.",
     "The collection rules cannot identify which network management tools, security policies such as "
     "SELinux or AppArmor, or container restrictions are in use; the snapshot does not record them.",
-    "Interface state, local IP addresses, routing and listening socket reachability are not analysed yet; "
-    "a socket binding does not show reachability through a firewall.",
+    "Kernel interface state and local addresses use separate optional sections. The data does not identify "
+    "physical links, confirm the loopback type from the name lo, diagnose DHCP, or show Internet reachability.",
+    "Address flags and scope labels reflect what was collected. The intended address families and scopes "
+    "and the reason for an address state are unknown.",
+    "Routing observations cover recognized IPv4 main-table default routes. IPv6 routes, other tables, policy "
+    "routing, multipath and nexthop objects are outside the routing scope. Route metrics describe individual "
+    "rows. Unclassified rows limit claims about what is absent from the capture.",
+    "Routing and local addresses are collected separately. Point-to-point peers, VPNs and container routing "
+    "are not identified. Routes and socket bindings do not establish reachability.",
+    "Correlation covers corroborated IPv4 default-route interfaces, the IPv4 loopback probe, same-name NSS and "
+    "DNS outcomes, and loss and errors within one ICMP measurement. It does not infer a shared ICMP route, "
+    "a shared resolver path, changes in cumulative interface counters or socket exposure.",
 )

@@ -75,9 +75,11 @@ def test_rules_are_registered_once_in_their_order():
         "NET_004", "NET_001", "NET_005", "NET_006", "NET_009",
         "DNS_001", "DNS_002", "DNS_004", "DNS_005", "DNS_006", "DNS_007", "DNS_008",
         "LINK_001", "LINK_002", "LINK_003", "LINK_004", "SEC_001", "SEC_002", "SEC_003",
+        "IFACE_001", "IFACE_002", "IFACE_003", "IP_001", "IP_002", "IP_003", "IP_004",
+        "ROUTE_001", "ROUTE_002", "ROUTE_003", "ROUTE_004", "ROUTE_005", "ROUTE_006",
     ]
     assert len(set(rule_ids)) == len(rule_ids)
-    assert RULESET_VERSION == "0.3.0"
+    assert RULESET_VERSION == "0.6.0"
 
 
 def test_every_snapshot_code_has_exactly_one_classification():

@@ -48,7 +48,7 @@ def statuses(report):
 
 
 def test_ruleset_version_is_a_single_constant_separate_from_other_versions():
-    assert RULESET_VERSION == "0.3.0"
+    assert RULESET_VERSION == "0.6.0"
     assert report_builder.RULESET_VERSION is RULESET_VERSION
     assert report_builder.ANALYSIS_RULES is ANALYSIS_RULES
 
@@ -56,8 +56,9 @@ def test_ruleset_version_is_a_single_constant_separate_from_other_versions():
 # --- Reports from the production ruleset ---------------------------------------------
 
 
-def test_report_without_findings(make_context, make_ping):
-    snapshot = make_context(pings=(make_ping("gateway"),)).snapshot
+def test_report_without_findings(make_context, make_ping, make_result):
+    routing = make_result("routing", S.NOT_COLLECTED, issues=(("not_requested", None),))
+    snapshot = make_context(routing=routing, pings=(make_ping("gateway"),)).snapshot
 
     report = analyze_snapshot(snapshot)
 
@@ -67,19 +68,18 @@ def test_report_without_findings(make_context, make_ping):
     assert report.findings == ()
     assert report.conclusions == ()
     assert statuses(report)[("NET_004", "ping.gateway")] is E.NOT_MATCHED
-    assert statuses(report)[("SYS_001", "routing")] is E.NOT_MATCHED
-    # A complete snapshot leaves only the general and ruleset scope limitations.
-    assert snapshot_limitations(report) == ()
+    assert statuses(report)[("SYS_001", "routing")] is E.NOT_APPLICABLE
+    assert snapshot_limitations(report) == ("Diagnostic operations not requested: 1. They were not measured or analysed.",)
 
 
-def test_report_with_one_finding(make_context, make_ping):
-    report = analyze_snapshot(make_context(pings=(no_reply(make_ping),)).snapshot)
+def test_report_with_one_finding(make_context):
+    report = analyze_snapshot(make_context().snapshot)
 
     assert len(report.findings) == 1
     finding = report.findings[0]
-    assert finding.finding_id == "NET_004.gateway"
-    assert finding.severity is Severity.WARNING
-    assert statuses(report)[("NET_004", "ping.gateway")] is E.MATCHED
+    assert finding.finding_id == "ROUTE_001.ipv4"
+    assert finding.severity is Severity.INFO
+    assert statuses(report)[("ROUTE_001", "ipv4")] is E.MATCHED
     assert report.conclusions == ()
 
 
@@ -96,7 +96,7 @@ def test_report_with_several_findings_keeps_rule_order(make_context, make_ping, 
     for finding in report.findings:
         finding_ids.append(finding.finding_id)
     assert finding_ids == [
-        "SYS_001.5.command_execution_failed", "SYS_004.3.command_not_found", "NET_004.gateway",
+        "SYS_001.5.command_execution_failed", "SYS_004.3.command_not_found", "NET_004.gateway", "ROUTE_001.ipv4",
     ]
 
 
@@ -145,7 +145,7 @@ def test_every_finding_belongs_to_a_matched_evaluation_in_the_report(make_contex
 
     report = analyze_snapshot(context.snapshot)
 
-    assert len(report.findings) == 2
+    assert len(report.findings) == 3
     found = statuses(report)
     known_evidence = snapshot_evidence(context)
     for finding in report.findings:
@@ -171,8 +171,8 @@ def test_limitations_count_what_this_snapshot_is_missing(make_context, make_ping
         "Diagnostic operations without usable data: 2. Their observations could not be analysed, "
         "and missing data is not evidence of a network fault.",
         "Diagnostic operations not requested: 2. They were not measured or analysed.",
-        # SYS_001 to SYS_004 and DNS_001 cannot evaluate the DNS query that the time budget skipped.
-        "Rule evaluations without the data they need: 5. Each states its reason and is not a negative result.",
+        # Five DNS-query evaluations and five routing evaluations lack data.
+        "Rule evaluations without the data they need: 10. Each states its reason and is not a negative result.",
     )
 
 
@@ -187,6 +187,7 @@ def test_partial_results_are_a_limitation_and_still_analysed(make_context, make_
 
     assert snapshot_limitations(report) == (
         "Diagnostic operations collected only partially: 1. Only their usable parts were analysed.",
+        "Rule evaluations without the data they need: 5. Each states its reason and is not a negative result.",
     )
     assert statuses(report)[("SYS_001", "routing")] is E.MATCHED
     assert statuses(report)[("NET_004", "ping.gateway")] is E.NOT_MATCHED

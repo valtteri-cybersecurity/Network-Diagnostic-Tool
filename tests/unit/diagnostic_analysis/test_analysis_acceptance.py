@@ -118,7 +118,10 @@ def assert_valid_report(report, snapshot):
     for finding in report.findings:
         # Every rule family reports its own category of observation.
         prefix = finding.rule_id.split("_")[0]
-        categories = {"SYS": "collection", "NET": "icmp", "DNS": "dns", "LINK": "link", "SEC": "sockets"}
+        categories = {
+            "SYS": "collection", "NET": "icmp", "DNS": "dns", "LINK": "link", "SEC": "sockets",
+            "IFACE": "interfaces", "IP": "local_ip", "ROUTE": "routing",
+        }
         assert finding.category == categories[prefix]
         assert finding.severity is not Severity.CRITICAL
 
@@ -141,9 +144,10 @@ def test_1_missing_network_manager_is_no_outage(make_context, make_result, make_
         pings=(make_ping("gateway"),),
     ))
 
-    assert len(report.findings) == 1
+    assert len(report.findings) == 2
     assert report.findings[0].target == "interfaces"
     assert report.findings[0].severity is Severity.INFO
+    assert report.findings[1].finding_id == "ROUTE_001.ipv4"
     assert statuses(report)[("NET_004", "ping.gateway")] is E.NOT_MATCHED
 
 
@@ -152,11 +156,12 @@ def test_2_missing_ipv6_address_is_no_finding(make_context, make_result, make_pi
         local_addresses=local_addresses(make_result, (4, "192.0.2.10/24")), pings=(make_ping("gateway"),),
     ))
 
-    assert report.findings == ()
+    finding, = report.findings
+    assert finding.finding_id == "ROUTE_001.ipv4"
     assert statuses(report)[("SYS_001", "local_addresses")] is E.NOT_MATCHED
 
 
-def test_3_missing_ipv4_address_in_an_ipv6_only_system_is_no_finding(make_context, make_result):
+def test_3_ipv6_only_system_has_only_an_informational_ipv4_route_observation(make_context, make_result):
     # No IPv4 address or IPv4 default route, so the gateway ping has no target.
     report = analyse(make_context(
         routing=make_result("routing", S.COMPLETED, RoutingSnapshot(hostname="host", routes=[])),
@@ -164,7 +169,9 @@ def test_3_missing_ipv4_address_in_an_ipv6_only_system_is_no_finding(make_contex
         pings=(make_result("ping.gateway", S.UNAVAILABLE, issues=(("dependency_unavailable", None),)),),
     ))
 
-    assert report.findings == ()
+    finding, = report.findings
+    assert finding.finding_id == "ROUTE_002.ipv4"
+    assert finding.severity is Severity.INFO
     assert statuses(report)[("NET_004", "ping.gateway")] is E.INSUFFICIENT_DATA
     assert statuses(report)[("SYS_001", "ping.gateway")] is E.INSUFFICIENT_DATA
 
@@ -182,16 +189,17 @@ def test_4_failed_ping_command_is_no_packet_loss_finding(make_context, make_resu
     assert rule_findings(report, "NET_004") == []
     assert statuses(report)[("NET_004", "ping.gateway")] is E.INSUFFICIENT_DATA
     # One collection finding from the rule that owns the code, never a loss finding.
-    assert len(report.findings) == 1
+    assert len(report.findings) == 2
     assert report.findings[0].rule_id.startswith("SYS_")
     assert "loss" not in report.findings[0].description.lower()
+    assert report.findings[1].finding_id == "ROUTE_001.ipv4"
 
 
 def test_5_gateway_without_replies_is_no_internet_outage(make_context, make_ping):
     report = analyse(make_context(pings=(no_reply(make_ping), make_ping("internet"), make_ping("google.com"))))
 
-    assert len(report.findings) == 1
-    finding = report.findings[0]
+    finding, route = report.findings
+    assert route.finding_id == "ROUTE_001.ipv4"
     assert finding.finding_id == "NET_004.gateway"
     text = (finding.title + " " + finding.description).lower()
     assert "internet" not in text
@@ -205,7 +213,7 @@ def test_5_gateway_without_replies_is_reported_also_when_internet_fails(make_con
     found = []
     for finding in report.findings:
         found.append(finding.finding_id)
-    assert found == ["NET_004.gateway", "NET_005.internet"]
+    assert found == ["NET_004.gateway", "NET_005.internet", "ROUTE_001.ipv4"]
     assert report.conclusions == ()
 
 
@@ -213,8 +221,9 @@ def test_6_missing_dns_response_is_no_tool_failure(make_context, make_result):
     report = analyse(make_context(dns_latency=make_result("dns.latency", S.FAILED, issues=(("dns_no_response", None),))))
 
     # Phase 16.5: the missing response is a DNS observation (DNS_002), never a tool failure.
-    assert len(report.findings) == 1
+    assert len(report.findings) == 2
     assert report.findings[0].finding_id == "DNS_002.latency"
+    assert report.findings[1].finding_id == "ROUTE_001.ipv4"
     for rule_id in ("SYS_001", "SYS_002", "SYS_003", "SYS_004"):
         assert statuses(report)[(rule_id, "dns.latency")] is E.NOT_MATCHED
 
@@ -237,6 +246,7 @@ def test_7_usable_partial_result_survives_other_failures(make_context, make_resu
         ("SYS_004", "listening_sockets", Severity.ERROR),
         ("SYS_006", "dns.addresses:example.com", Severity.INFO),
         ("NET_004", "ping.gateway", Severity.WARNING),
+        ("ROUTE_001", "ipv4", Severity.INFO),
     ]
     assert statuses(report)[("NET_004", "ping.gateway")] is E.MATCHED
 
@@ -253,7 +263,8 @@ def test_8_measurement_that_was_not_requested_is_never_a_passed_check(make_conte
     for target in ("listening_sockets", "dns.query", "ping.internet"):
         assert found[("SYS_001", target)] is E.NOT_APPLICABLE
     assert found[("NET_004", "ping.gateway")] is E.NOT_APPLICABLE
-    assert report.findings == ()
+    finding, = report.findings
+    assert finding.finding_id == "ROUTE_001.ipv4"
 
 
 def test_9_exhausted_time_budget_is_no_network_finding(make_context, make_result):
@@ -268,18 +279,20 @@ def test_9_exhausted_time_budget_is_no_network_finding(make_context, make_result
         ),
     ))
 
-    # Only the snapshot-level collection finding of SYS_005, no network finding.
-    assert len(report.findings) == 1
+    # The captured route remains available alongside the snapshot-level collection finding.
+    assert len(report.findings) == 2
     assert report.findings[0].finding_id == "SYS_005.snapshot"
     assert "does not show a slow or unavailable network" in report.findings[0].description
+    assert report.findings[1].finding_id == "ROUTE_001.ipv4"
     found = statuses(report)
     for target in ("dns.query", "dns.latency", "ping.gateway", "ping.internet"):
         assert found[("SYS_001", target)] is E.INSUFFICIENT_DATA
     assert found[("NET_004", "ping.gateway")] is E.INSUFFICIENT_DATA
 
 
-def test_10_empty_findings_do_not_claim_a_healthy_network(make_context, make_ping):
-    report = analyse(make_context(pings=(make_ping("gateway"),)))
+def test_10_empty_findings_do_not_claim_a_healthy_network(make_context, make_ping, make_result):
+    routing = make_result("routing", S.NOT_COLLECTED, issues=(("not_requested", None),))
+    report = analyse(make_context(routing=routing, pings=(make_ping("gateway"),)))
 
     assert report.findings == ()
     # The report has no health score, certainty percentage or overall status field.
@@ -345,6 +358,8 @@ FORGED = {
     "wrong_unit": Evidence("interface_statistics", "rx.bytes", 1000, "eth0", "packets"),
     # A count presented as a different type.
     "count_as_text": Evidence("local_addresses", "ipv6.address_count", "1", "eth0"),
+    "fabricated_route_metric": Evidence("routing", "metric", 0, "ipv4.default.1"),
+    "fabricated_interface_absence": Evidence("local_addresses", "interface_present", False, "eth0"),
 }
 
 

@@ -2,17 +2,16 @@
 
 analyze_snapshot() is the entry point for the service layer, a future GUI and
 other Python code. It validates the snapshot, builds the analysis context, runs
-the fixed production ruleset through the rule execution engine and assembles
-the engine's validated output into an AnalysisReport.
+the fixed production ruleset through the rule execution engine, correlates
+its validated results and assembles the AnalysisReport.
 
 Responsibilities stay apart: the rules recognise situations, the engine runs
 them and checks every result (rule ids, MATCHED evaluations with their
 findings, unique finding ids, evidence taken from the snapshot, no snapshot
-modification), and this module only assembles. It keeps every evaluation and
-finding unchanged and in engine order, adds no findings, changes no severity
-or evaluation status and draws no conclusions: root cause correlation is not
-implemented, so conclusions is always an empty tuple. An empty conclusions
-tuple or an absence of findings never means a healthy or secure network.
+modification), and the correlation layer links findings by their identifiers.
+The report keeps every evaluation and finding unchanged and in engine order.
+Conclusions describe limited relationships between observations. An empty
+conclusions tuple does not establish a healthy or secure network.
 
 limitations describe what the analysis did not cover: first the general scope
 of the analysis, then the ruleset's own scope, then what is missing in this
@@ -28,6 +27,7 @@ becomes an empty report.
 from network_diagnostic.diagnostic_analysis.context import (
     AnalysisContext, Availability, build_analysis_context, operation_results, result_availability,
 )
+from network_diagnostic.diagnostic_analysis.correlation import correlate_findings
 from network_diagnostic.diagnostic_analysis.engine import execute_rules
 from network_diagnostic.diagnostic_analysis.models import AnalysisReport, EvaluationStatus
 from network_diagnostic.diagnostic_analysis.rules import ANALYSIS_RULES, RULESET_LIMITATIONS, RULESET_VERSION
@@ -42,8 +42,7 @@ GENERAL_LIMITATIONS = (
     "without other tables, policy routing or IPv6 routes.",
     "The intended use of the network is not known, so the observations were not compared with an "
     "expected configuration.",
-    "No root cause was concluded: findings are observations, and a single negative observation does "
-    "not confirm a cause.",
+    "Findings describe observations. Conclusions describe supported relationships; root causes remain undetermined.",
     "An absence of findings does not mean that the network is healthy or secure.",
 )
 
@@ -100,13 +99,14 @@ def build_analysis_report(
 
     The report carries the snapshot_id of the analysed snapshot, the given
     ruleset_version, the engine's findings and evaluations unchanged and in
-    rule order, no conclusions, and the general, ruleset and snapshot
-    limitations. Raises ValueError for an invalid context, rule tuple, rule
+    rule order, validated conclusions, and the general, ruleset, snapshot and
+    correlation limitations. Raises ValueError for an invalid context, rule tuple, rule
     result, version or limitation text.
     """
     if type(ruleset_limitations) is not tuple:
         raise ValueError("ruleset_limitations must be a tuple")
     execution = execute_rules(context, rules)
+    conclusions, correlation_limitations = correlate_findings(context, execution)
     limitations = []
     for text in GENERAL_LIMITATIONS:
         limitations.append(text)
@@ -114,12 +114,13 @@ def build_analysis_report(
         limitations.append(text)
     for text in _snapshot_limitations(context, execution):
         limitations.append(text)
+    limitations.extend(correlation_limitations)
     return AnalysisReport(
         snapshot_id=context.snapshot.snapshot_id,
         ruleset_version=ruleset_version,
         findings=execution.findings,
         evaluations=execution.evaluations,
-        conclusions=(),
+        conclusions=conclusions,
         limitations=tuple(limitations),
     )
 

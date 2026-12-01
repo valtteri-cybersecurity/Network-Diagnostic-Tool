@@ -71,6 +71,39 @@ The application separates the user interface, service layer, diagnostic engine a
 
 This architecture allows new user interfaces to reuse the existing diagnostic and analysis functionality independently of the CLI.
 
+### Python analysis API
+
+`network_diagnostic.diagnostic_service.analyze_snapshot(snapshot)` accepts a validated
+`DiagnosticSnapshot` and returns an `AnalysisReport`. Invalid snapshots raise `ValueError`.
+Analysis reads the supplied snapshot without modifying it or collecting new measurements.
+
+To include kernel interface state and local IPv4 and IPv6 addresses, collect the snapshot
+with `include_interface_statistics=True` and `include_local_addresses=True`. The analysis
+reports observations such as a down interface with administrative `UP` and no
+`LOWER_UP`, a link-local address and selected IPv6 address flags. Per-interface evaluations distinguish missing collection
+data from an observed absence of addresses. Address presence alone leaves Internet
+reachability undetermined. Configuration observations for the conventional interface
+name `lo` and the loopback ICMP measurement have independent evaluations.
+
+Routing analysis covers the captured IPv4 main table. It reports the presence or
+absence of a recognized unicast default route, multiple default routes, and special
+default route types. Route evidence includes the reported interface, gateway and
+metric where available. Gatewayless routes can be intentional. The routing summary
+is checked against the captured rows and its corroborated interface can be compared
+with the optional local address inventory. The two sections can reflect different
+network states. IPv6 routes, routing policy, other tables and multipath selection
+are outside this snapshot's routing analysis. The observations leave route
+selection and gateway reachability undetermined.
+
+The report's `conclusions` link compatible findings by their `finding_id`.
+Correlation covers the captured IPv4 default route and its reported link state,
+the IPv4 loopback probe and its address assignment, same-name system lookup
+and DNS results, and loss and errors from one ICMP measurement. Each conclusion
+records the scope of its evidence. Separately collected sections can describe
+different network states. An empty `conclusions` field leaves network health
+undetermined. The application currently exports snapshots to JSON. Analysis
+reports are available through the Python API.
+
 ## Development and Testing
 
 ```bash

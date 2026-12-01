@@ -91,7 +91,7 @@ def failed(make_result, operation_id, code, status=S.FAILED, field=None):
 def test_a_every_requested_operation_succeeds(make_context, make_result, make_ping):
     report = analyse(make_context, make_result, make_ping)
 
-    assert report.findings == ()
+    assert found(report) == [("ROUTE_001.ipv4", Severity.INFO)]
     assert status_of(report, "SYS_005", None) is E.NOT_MATCHED
     assert status_of(report, "SYS_006", "local_addresses") is E.NOT_MATCHED
     assert status_of(report, "NET_004", "ping.gateway") is E.NOT_MATCHED
@@ -102,7 +102,7 @@ def test_b_one_diagnostic_tool_is_missing(make_context, make_result, make_ping):
         make_result, "listening_sockets", "command_not_found", S.UNAVAILABLE,
     ))
 
-    assert found(report) == [("SYS_004.3.command_not_found", Severity.ERROR)]
+    assert found(report) == [("SYS_004.3.command_not_found", Severity.ERROR), ("ROUTE_001.ipv4", Severity.INFO)]
 
 
 def test_c_one_command_is_rejected_by_the_trust_check(make_context, make_result, make_ping):
@@ -110,7 +110,7 @@ def test_c_one_command_is_rejected_by_the_trust_check(make_context, make_result,
         make_result, "dns.latency", "command_untrusted", S.UNAVAILABLE,
     ))
 
-    assert found(report) == [("SYS_002.11.command_untrusted", Severity.ERROR)]
+    assert found(report) == [("SYS_002.11.command_untrusted", Severity.ERROR), ("ROUTE_001.ipv4", Severity.INFO)]
     assert "tampered" in report.findings[0].description
 
 
@@ -119,7 +119,7 @@ def test_d_permissions_of_one_operation_are_not_enough(make_context, make_result
         make_result, "dns_configuration", "file_permission_denied",
     ))
 
-    assert found(report) == [("SYS_003.5.file_permission_denied", Severity.ERROR)]
+    assert found(report) == [("SYS_003.5.file_permission_denied", Severity.ERROR), ("ROUTE_001.ipv4", Severity.INFO)]
 
 
 def test_e_time_budget_runs_out_after_several_successful_operations(make_context, make_result, make_ping):
@@ -133,7 +133,7 @@ def test_e_time_budget_runs_out_after_several_successful_operations(make_context
         dns_latency=failed(make_result, "dns.latency", "time_budget_exhausted", S.NOT_COLLECTED),
     )
 
-    assert found(report) == [("SYS_005.snapshot", Severity.WARNING)]
+    assert found(report) == [("SYS_005.snapshot", Severity.WARNING), ("ROUTE_001.ipv4", Severity.INFO)]
     assert "Parts stopped while running: 1. Parts not started: 2." in report.findings[0].description
     assert status_of(report, "NET_004", "ping.gateway") is E.NOT_MATCHED
     assert status_of(report, "SYS_001", "ping.gateway") is E.NOT_MATCHED
@@ -151,7 +151,10 @@ def test_f_ipv4_lookup_succeeds_and_ipv6_lookup_fails(make_context, make_result,
 
     report = analyse(make_context, make_result, make_ping, dns_addresses=(lookup,))
 
-    assert found(report) == [("SYS_001.12.parsing_failed", Severity.WARNING), ("SYS_006.12.partial", Severity.INFO)]
+    assert found(report) == [
+        ("SYS_001.12.parsing_failed", Severity.WARNING), ("SYS_006.12.partial", Severity.INFO),
+        ("ROUTE_001.ipv4", Severity.INFO),
+    ]
     assert "missing: ipv6." in report.findings[1].description
 
 
@@ -164,13 +167,14 @@ def test_g_one_operation_with_several_distinct_failures(make_context, make_resul
 
     assert found(report) == [
         ("SYS_001.12.command_timeout", Severity.ERROR), ("SYS_003.12.command_permission_denied", Severity.ERROR),
+        ("ROUTE_001.ipv4", Severity.INFO),
     ]
 
 
 def test_h_gateway_does_not_answer_and_everything_else_succeeds(make_context, make_result, make_ping):
     report = analyse(make_context, make_result, make_ping, pings=(make_ping("localhost"), no_reply(make_ping)))
 
-    assert found(report) == [("NET_004.gateway", Severity.WARNING)]
+    assert found(report) == [("NET_004.gateway", Severity.WARNING), ("ROUTE_001.ipv4", Severity.INFO)]
 
 
 def test_i_every_requested_operation_fails(make_context, make_result, make_ping):
@@ -224,6 +228,7 @@ def test_j_optional_sources_missing_next_to_usable_observations(make_context, ma
     assert found(report) == [
         ("SYS_004.2.command_not_found", Severity.INFO), ("SYS_004.5.command_not_found", Severity.INFO),
         ("SYS_006.5.partial", Severity.INFO), ("NET_004.gateway", Severity.WARNING),
+        ("ROUTE_001.ipv4", Severity.INFO),
     ]
     for finding in report.findings[:2]:
         assert finding.description.endswith("The tool is optional, and its absence is not a network fault.")
@@ -257,6 +262,7 @@ def test_technical_gateway_ping_failure_is_never_a_no_response_finding(
     expected = []
     if owner is not None:
         expected.append(owner)
+    expected.append("ROUTE_001.ipv4")
     assert ids == expected
     assert status_of(report, "NET_004", "ping.gateway") is net_status
 
