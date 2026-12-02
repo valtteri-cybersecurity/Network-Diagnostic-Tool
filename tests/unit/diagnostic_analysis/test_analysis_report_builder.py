@@ -21,7 +21,9 @@ from network_diagnostic.diagnostic_analysis.report_builder import (
 )
 from network_diagnostic.diagnostic_analysis.rules import ANALYSIS_RULES, RULESET_LIMITATIONS, RULESET_VERSION
 from network_diagnostic.diagnostics.icmp.models import PacketLossStatus
+from network_diagnostic.diagnostics.interfaces.models import NetworkInterface
 from network_diagnostic.diagnostics.routing.models import RoutingSnapshot
+from network_diagnostic.diagnostics.sockets.models import ListeningSocket
 from network_diagnostic.snapshot.status import CollectionStatus
 
 S = CollectionStatus
@@ -48,7 +50,7 @@ def statuses(report):
 
 
 def test_ruleset_version_is_a_single_constant_separate_from_other_versions():
-    assert RULESET_VERSION == "0.6.0"
+    assert RULESET_VERSION == "0.7.0"
     assert report_builder.RULESET_VERSION is RULESET_VERSION
     assert report_builder.ANALYSIS_RULES is ANALYSIS_RULES
 
@@ -70,6 +72,27 @@ def test_report_without_findings(make_context, make_ping, make_result):
     assert statuses(report)[("NET_004", "ping.gateway")] is E.NOT_MATCHED
     assert statuses(report)[("SYS_001", "routing")] is E.NOT_APPLICABLE
     assert snapshot_limitations(report) == ("Diagnostic operations not requested: 1. They were not measured or analysed.",)
+
+
+def test_valid_snapshot_with_overlong_device_and_socket_text_is_analysed(make_context, make_result):
+    # Phase 16.9 regression: the snapshot accepts these texts without a length
+    # bound; analyze_snapshot must not raise ValueError for a valid snapshot.
+    overlong = "x" * 3000
+    interfaces = make_result("interfaces", S.COMPLETED, [
+        NetworkInterface(device="eth0", interface_type=overlong, state=overlong),
+    ])
+    sockets = make_result("listening_sockets", S.COMPLETED, [
+        ListeningSocket(protocol="tcp", state=overlong, local_address="0.0.0.0", local_port="22"),
+    ])
+    snapshot = make_context(interfaces=interfaces, listening_sockets=sockets).snapshot
+
+    report = analyze_snapshot(snapshot)
+
+    # The state is missing evidence, so the socket is not known to listen (as for state None).
+    assert statuses(report)[("SEC_001", "tcp:0.0.0.0:22")] is E.NOT_APPLICABLE
+    for finding in report.findings:
+        for item in finding.evidence:
+            assert item.value != overlong
 
 
 def test_report_with_one_finding(make_context):

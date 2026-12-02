@@ -346,7 +346,10 @@ def test_engine_rejects_invalid_input_without_commands_output_or_ui_modules(
 
 # Every parser imports only pure standard modules, the shared helpers and its own models.
 PARSER_IMPORTS = {
-    "icmp": {f"{COMMON}.exceptions", f"{COMMON}.models", f"{COMMON}.parsing", domain_module("icmp", "models")},
+    "icmp": {
+        f"{COMMON}.exceptions", f"{COMMON}.models", f"{COMMON}.parsing", f"{COMMON}.validation",
+        domain_module("icmp", "models"),
+    },
     "dns": {
         "ipaddress", "typing", f"{COMMON}.exceptions", f"{COMMON}.models", f"{COMMON}.parsing",
         f"{COMMON}.validation", domain_module("dns", "models"),

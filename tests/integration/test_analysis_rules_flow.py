@@ -305,7 +305,7 @@ def test_interface_sections_flow_through_public_analysis(monkeypatch):
     assert report == diagnostic_service.analyze_snapshot(copy.deepcopy(snapshot))
     assert snapshot == original
     runner.assert_not_called()
-    assert report.ruleset_version == "0.6.0"
+    assert report.ruleset_version == "0.7.0"
     assert report.conclusions == ()
     actual = []
     for finding in report.findings:

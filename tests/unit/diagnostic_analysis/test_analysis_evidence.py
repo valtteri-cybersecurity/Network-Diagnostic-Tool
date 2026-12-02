@@ -12,7 +12,7 @@ from network_diagnostic.diagnostic_analysis.evidence import (
     ping_evidence, routing_evidence, snapshot_budget_evidence, snapshot_evidence, socket_target, sockets_evidence,
     system_info_evidence,
 )
-from network_diagnostic.diagnostic_analysis.models import MAX_TARGET_LENGTH, Evidence
+from network_diagnostic.diagnostic_analysis.models import MAX_TARGET_LENGTH, MAX_TEXT_LENGTH, Evidence
 from network_diagnostic.diagnostics.dns.models import (
     AddressFamilyResult, DnsAddressResult, DnsConfiguration, DnsLatencyResult, DnsQueryResult, LinkDnsServers,
 )
@@ -354,6 +354,24 @@ def test_network_manager_devices_are_targeted_by_name_without_the_connection_nam
         assert item.value != "Home WiFi"
 
 
+def test_overlong_device_text_is_missing_evidence_not_an_analysis_failure():
+    # Phase 16.9: snapshot validation does not bound these texts, so a value
+    # longer than evidence allows is recorded as missing instead of raising.
+    limit = "t" * MAX_TEXT_LENGTH
+    overlong = "t" * (MAX_TEXT_LENGTH + 1)
+    devices = [
+        NetworkInterface(device="eth0", interface_type=overlong, state=overlong),
+        NetworkInterface(device="eth1", interface_type=limit, state=limit),
+    ]
+    items = interfaces_evidence(build_result("interfaces", S.COMPLETED, devices))
+
+    assert single(items, "interface_type", "eth0").value is None
+    assert single(items, "state", "eth0").value is None
+    assert single(items, "interface_type", "eth1").value == limit
+    assert single(items, "state", "eth1").value == limit
+    assert single(items, "device_count").value == 2
+
+
 def test_missing_network_manager_is_not_an_interface_failure():
     result = build_result("interfaces", S.UNAVAILABLE, issues=(("command_not_found", None),))
 
@@ -389,6 +407,19 @@ def test_listening_sockets_are_targeted_by_protocol_address_and_port():
     assert values_of(items, "local_address", None) == []
     assert single(items, "socket_count").value == 4
     assert single(items, "untargeted_socket_count").value == 1
+
+
+def test_overlong_socket_state_is_missing_evidence_not_an_analysis_failure():
+    sockets = [
+        ListeningSocket(protocol="tcp", state="S" * (MAX_TEXT_LENGTH + 1), local_address="0.0.0.0", local_port="22"),
+        ListeningSocket(protocol="udp", state="S" * MAX_TEXT_LENGTH, local_address="[::]", local_port="53"),
+    ]
+    items = sockets_evidence(build_result("listening_sockets", S.COMPLETED, sockets))
+
+    assert single(items, "state", "tcp:0.0.0.0:22").value is None
+    assert single(items, "local_port", "tcp:0.0.0.0:22").value == "22"
+    assert single(items, "state", "udp:[::]:53").value == "S" * MAX_TEXT_LENGTH
+    assert single(items, "untargeted_socket_count").value == 0
 
 
 def test_socket_target_is_not_built_from_missing_or_overlong_parts():
@@ -661,3 +692,42 @@ def test_snapshot_budget_evidence_reports_the_real_budget_fields(make_context, b
     )
     # A missing budget stays None, never 0, and the evidence is known to the engine.
     assert snapshot_evidence(context)[:2] == items
+
+
+# Phase 16.10.1: the socket target must identify one (protocol, address, port) triple.
+
+
+def test_socket_target_is_none_when_the_protocol_contains_a_colon():
+    socket = ListeningSocket(protocol="tcp:1", state="LISTEN", local_address="::", local_port="22")
+
+    assert socket_target(socket) is None
+
+
+def test_socket_targets_of_colliding_rows_are_never_equal():
+    first = ListeningSocket(protocol="tcp:1", state="LISTEN", local_address="::", local_port="22")
+    second = ListeningSocket(protocol="tcp", state="LISTEN", local_address="1::", local_port="22")
+
+    assert socket_target(first) is None
+    assert socket_target(second) == "tcp:1:::22"
+
+
+def test_socket_target_format_is_unchanged_without_a_colon_in_the_protocol():
+    assert socket_target(ListeningSocket(protocol="tcp", local_address="0.0.0.0", local_port="22")) == "tcp:0.0.0.0:22"
+    assert socket_target(ListeningSocket(protocol="udp", local_address="[::]", local_port="53")) == "udp:[::]:53"
+    assert socket_target(ListeningSocket(protocol="tcp", local_address="[fe80::1%eth0]", local_port="*")) == (
+        "tcp:[fe80::1%eth0]:*"
+    )
+
+
+def test_socket_with_a_colon_in_the_protocol_is_only_counted_as_untargeted():
+    sockets = [
+        ListeningSocket(protocol="tcp:1", state="LISTEN", local_address="::", local_port="22"),
+        ListeningSocket(protocol="tcp", state="LISTEN", local_address="1::", local_port="22"),
+    ]
+
+    items = sockets_evidence(build_result("listening_sockets", S.COMPLETED, sockets))
+
+    assert values_of(items, "protocol", "tcp:1:::22") == ["tcp"]
+    assert values_of(items, "local_address", "tcp:1:::22") == ["1::"]
+    assert single(items, "socket_count").value == 2
+    assert single(items, "untargeted_socket_count").value == 1

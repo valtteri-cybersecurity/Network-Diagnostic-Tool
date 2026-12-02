@@ -545,7 +545,8 @@ def test_unobserved_evidence_still_fails_rule_validation(make_context, make_ping
 
 def duplicate_finding(result):
     finding, = result.findings
-    repeated = replace(finding, finding_id=finding.finding_id + ".duplicate")
+    # A distinct finding key: the correlation input index must still fail closed on the shared target.
+    repeated = replace(finding, finding_id=finding.finding_id + ".duplicate", discriminator="duplicate")
     return RuleResult(result.evaluations, (finding, repeated))
 
 

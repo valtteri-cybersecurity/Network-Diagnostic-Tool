@@ -96,6 +96,33 @@ def test_parse_ping_statistics_accepts_equal_and_integer_rtt_values(rtt_line, va
     assert (result.min_rtt_ms, result.avg_rtt_ms, result.max_rtt_ms, result.mdev_ms) == values
 
 
+def test_parse_ping_statistics_accepts_iputils_pipe_suffix_on_rtt_line():
+    # Phase 16.9: iputils appends ", pipe N" when replies overlap (RTT above the
+    # one-second interval). The measurement is valid and must not become a parsing failure.
+    rtt_line = "rtt min/avg/max/mdev = 1500.000/1600.000/1700.000/81.000 ms, pipe 2"
+
+    result = icmp_parser.parse_ping_statistics(SUMMARY + rtt_line, "internet")
+
+    assert (result.min_rtt_ms, result.avg_rtt_ms, result.max_rtt_ms, result.mdev_ms) == (
+        1500.0, 1600.0, 1700.0, 81.0
+    )
+
+
+@pytest.mark.parametrize("rtt_line", [
+    "rtt min/avg/max/mdev = 10.000/12.500/15.000/2.041 ms,",
+    "rtt min/avg/max/mdev = 10.000/12.500/15.000/2.041 ms, pipe",
+    "rtt min/avg/max/mdev = 10.000/12.500/15.000/2.041 ms, pipe x",
+    "rtt min/avg/max/mdev = 10.000/12.500/15.000/2.041 ms, pipe -2",
+    "rtt min/avg/max/mdev = 10.000/12.500/15.000/2.041 ms, pipe 2 3",
+    "rtt min/avg/max/mdev = 10.000/12.500/15.000/2.041 ms, pipe 2, pipe 3",
+    "rtt min/avg/max/mdev = 10.000/12.500/15.000/2.041 ms, ipg/ewma 1.0/2.0 ms",
+    "rtt min/avg/max/mdev = 10.000/12.500/15.000/2.041 ms, pipe ٢",
+])
+def test_parse_ping_statistics_rejects_unknown_rtt_suffix(rtt_line):
+    with parsing_error("Unable to parse latency statistics"):
+        icmp_parser.parse_ping_statistics(SUMMARY + rtt_line, "internet")
+
+
 @pytest.mark.parametrize("summary, received, loss", [
     ("3 packets transmitted, 2 received, 33.3333% packet loss", 2, 33.3333),
     ("3 packets transmitted, 1 received, 66.6667% packet loss", 1, 66.6667),

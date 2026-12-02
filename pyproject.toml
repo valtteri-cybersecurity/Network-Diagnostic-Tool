@@ -8,8 +8,8 @@ name = "network-diagnostic"
 version = "0.1.0"
 description = "Linux network diagnostics: ping, DNS, sockets, routing, and interface status."
 readme = "README.md"
-# Minimum 3.11 (oldest security-supported version). The test suite has been run
-# only on Python 3.12, the primary development version; 3.11, 3.13 and 3.14 are untested.
+# Minimum 3.11 (oldest security-supported version). Local development uses Python 3.12;
+# the CI test matrix runs the test suite on Python 3.11, 3.12, 3.13 and 3.14.
 requires-python = ">=3.11"
 # Standard library only. Linux diagnostic commands are system tools, see README.md.
 dependencies = []
