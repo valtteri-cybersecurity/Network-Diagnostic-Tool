@@ -36,7 +36,7 @@ from network_diagnostic.diagnostic_analysis.rules.system import (
     evaluate_time_budget_exhausted, evaluate_unavailable_diagnostic_tool, evaluate_untrusted_diagnostic_tool,
 )
 
-RULESET_VERSION = "0.6.0"
+RULESET_VERSION = "0.8.0"
 
 ANALYSIS_RULES = (
     RuleDefinition("SYS_001", evaluate_technical_collection_failure),

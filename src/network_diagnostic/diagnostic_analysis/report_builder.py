@@ -106,7 +106,7 @@ def build_analysis_report(
     if type(ruleset_limitations) is not tuple:
         raise ValueError("ruleset_limitations must be a tuple")
     execution = execute_rules(context, rules)
-    conclusions, correlation_limitations = correlate_findings(context, execution)
+    conclusions, correlation_limitations, correlation_evaluations = correlate_findings(context, execution)
     limitations = []
     for text in GENERAL_LIMITATIONS:
         limitations.append(text)
@@ -122,7 +122,16 @@ def build_analysis_report(
         evaluations=execution.evaluations,
         conclusions=conclusions,
         limitations=tuple(limitations),
+        correlation_evaluations=correlation_evaluations,
     )
+
+
+def _check_reason_codes(report: AnalysisReport) -> None:
+    """Raise ValueError when an evaluation that was not performed has no reason code."""
+    for evaluation in report.evaluations:
+        if evaluation.status is EvaluationStatus.NOT_APPLICABLE or evaluation.status is EvaluationStatus.INSUFFICIENT_DATA:
+            if evaluation.reason_code is None:
+                raise ValueError("an evaluation that was not performed needs a reason_code")
 
 
 def analyze_snapshot(snapshot: DiagnosticSnapshot) -> AnalysisReport:
@@ -139,4 +148,6 @@ def analyze_snapshot(snapshot: DiagnosticSnapshot) -> AnalysisReport:
     is not.
     """
     context = build_analysis_context(snapshot)
-    return build_analysis_report(context, ANALYSIS_RULES, RULESET_VERSION, RULESET_LIMITATIONS)
+    report = build_analysis_report(context, ANALYSIS_RULES, RULESET_VERSION, RULESET_LIMITATIONS)
+    _check_reason_codes(report)
+    return report

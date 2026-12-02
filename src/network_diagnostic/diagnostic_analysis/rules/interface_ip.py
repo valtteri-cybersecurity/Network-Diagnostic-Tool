@@ -9,11 +9,11 @@ matching link entry or the first matching address on each interface.
 from ipaddress import IPv4Network, IPv6Network, ip_address
 
 from network_diagnostic.diagnostic_analysis.context import (
-    AnalysisContext, Availability, is_usable, result_availability,
+    AnalysisContext, Availability, availability_reason_code, is_usable, result_availability,
 )
 from network_diagnostic.diagnostic_analysis.evidence import interface_state_evidence, local_address_evidence
 from network_diagnostic.diagnostic_analysis.models import (
-    DiagnosticFinding, EvaluationStatus, RuleEvaluation, RuleResult, Severity,
+    DiagnosticFinding, EvaluationReasonCode, EvaluationStatus, RuleEvaluation, RuleResult, Severity,
 )
 
 LINK_SECTION = "interface_statistics"
@@ -39,31 +39,40 @@ IPV6_LOOPBACK = IPv6Network("::1/128")
 IPV6_STATE_FLAGS = ("tentative", "dadfailed", "deprecated")
 
 
-def _one_result(rule_id, status, target, reason):
-    return RuleResult(evaluations=(RuleEvaluation(rule_id, status, target, reason),))
+def _one_result(rule_id, status, target, reason, reason_code=None):
+    """One evaluation; reason_code is required for INSUFFICIENT_DATA and NOT_APPLICABLE."""
+    return RuleResult(evaluations=(RuleEvaluation(rule_id, status, target, reason, reason_code),))
 
 
 def _section_gap(rule_id, result, target):
     """Return a section-level outcome if no interface can be safely identified."""
-    reason = INAPPLICABLE_SECTIONS.get(result_availability(result))
+    availability = result_availability(result)
+    reason = INAPPLICABLE_SECTIONS.get(availability)
     if reason is not None:
-        return _one_result(rule_id, EvaluationStatus.NOT_APPLICABLE, target, reason)
+        return _one_result(
+            rule_id, EvaluationStatus.NOT_APPLICABLE, target, reason, availability_reason_code(availability),
+        )
     if not is_usable(result):
         return _one_result(
             rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, "This section has no usable collection result.",
+            availability_reason_code(availability),
         )
     names = set()
     for interface in result.value.interfaces:
         if interface.interface_name in names:
             return _one_result(
                 rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, "This section contains duplicate interface names.",
+                EvaluationReasonCode.INCONSISTENT_DATA,
             )
         names.add(interface.interface_name)
     return None
 
 
 def _no_interfaces(rule_id, target):
-    return _one_result(rule_id, EvaluationStatus.NOT_APPLICABLE, target, "This section reports no interfaces.")
+    return _one_result(
+        rule_id, EvaluationStatus.NOT_APPLICABLE, target, "This section reports no interfaces.",
+        EvaluationReasonCode.NO_SUBJECT,
+    )
 
 
 def _finding(rule_id, interface, category, title, description, evidence):
@@ -74,17 +83,27 @@ def _finding(rule_id, interface, category, title, description, evidence):
 
 
 def _link_state(interface, match):
-    """Evaluate the available flags and a recognised kernel operstate together."""
+    """Evaluate the available flags and a recognised kernel operstate together.
+
+    Returns (status, reason, reason_code); reason_code is set only for INSUFFICIENT_DATA.
+    """
     if interface.administrative_up is None:
-        return EvaluationStatus.INSUFFICIENT_DATA, "The kernel administrative flag was missing or invalid."
+        return (
+            EvaluationStatus.INSUFFICIENT_DATA, "The kernel administrative flag was missing or invalid.",
+            EvaluationReasonCode.INCOMPLETE_DATA,
+        )
     state_reason = STATE_REASONS.get(interface.operational_state)
     if state_reason is None:
-        return EvaluationStatus.INSUFFICIENT_DATA, "The operational state was missing or unrecognised."
+        if interface.operational_state is None:
+            state_code = EvaluationReasonCode.INCOMPLETE_DATA
+        else:
+            state_code = EvaluationReasonCode.UNRECOGNIZED_VALUE
+        return EvaluationStatus.INSUFFICIENT_DATA, "The operational state was missing or unrecognised.", state_code
     if match(interface):
-        return EvaluationStatus.MATCHED, None
+        return EvaluationStatus.MATCHED, None, None
     if interface.administrative_up is False:
-        return EvaluationStatus.NOT_MATCHED, "The interface is administratively disabled. " + state_reason
-    return EvaluationStatus.NOT_MATCHED, "The interface is administratively enabled. " + state_reason
+        return EvaluationStatus.NOT_MATCHED, "The interface is administratively disabled. " + state_reason, None
+    return EvaluationStatus.NOT_MATCHED, "The interface is administratively enabled. " + state_reason, None
 
 
 def _evaluate_links(context, rule_id, match, title, description):
@@ -97,8 +116,8 @@ def _evaluate_links(context, rule_id, match, title, description):
     evaluations = []
     findings = []
     for interface in result.value.interfaces:
-        status, reason = _link_state(interface, match)
-        evaluations.append(RuleEvaluation(rule_id, status, interface.interface_name, reason))
+        status, reason, reason_code = _link_state(interface, match)
+        evaluations.append(RuleEvaluation(rule_id, status, interface.interface_name, reason, reason_code))
         if status is EvaluationStatus.MATCHED:
             findings.append(_finding(
                 rule_id, interface, "interfaces", title, description, interface_state_evidence(interface),
@@ -150,6 +169,7 @@ def evaluate_named_loopback_state(context: AnalysisContext) -> RuleResult:
             return _one_result(
                 rule_id, EvaluationStatus.INSUFFICIENT_DATA, "lo",
                 "The interface named lo was reported without a usable administrative flag.",
+                EvaluationReasonCode.INCOMPLETE_DATA,
             )
         if interface.administrative_up:
             return _one_result(
@@ -166,8 +186,12 @@ def evaluate_named_loopback_state(context: AnalysisContext) -> RuleResult:
     if result.value.rejected_interface_count > 0:
         return _one_result(
             rule_id, EvaluationStatus.INSUFFICIENT_DATA, "lo", "Rejected interface entries may include the name lo.",
+            EvaluationReasonCode.INCOMPLETE_DATA,
         )
-    return _one_result(rule_id, EvaluationStatus.NOT_APPLICABLE, "lo", "No interface named lo was reported.")
+    return _one_result(
+        rule_id, EvaluationStatus.NOT_APPLICABLE, "lo", "No interface named lo was reported.",
+        EvaluationReasonCode.NO_SUBJECT,
+    )
 
 
 def _is_link_local(parsed):
@@ -179,7 +203,7 @@ def _is_loopback(parsed):
 
 
 def _evaluate_interface_addresses(interface, family, match):
-    """Return a status, reason and the first matching address, if any."""
+    """Return a status, reason, reason code (INSUFFICIENT_DATA only) and the first matching address, if any."""
     witness = None
     has_address = False
     has_loopback = False
@@ -201,19 +225,25 @@ def _evaluate_interface_addresses(interface, family, match):
     if has_loopback:
         loopback_reason = "At least one loopback address was reported among the evaluated addresses."
     if witness is not None:
-        return EvaluationStatus.MATCHED, loopback_reason, witness
+        return EvaluationStatus.MATCHED, loopback_reason, None, witness
     if interface.rejected_address_count > 0:
-        return EvaluationStatus.INSUFFICIENT_DATA, "Some address entries on this interface were rejected.", None
+        return (
+            EvaluationStatus.INSUFFICIENT_DATA, "Some address entries on this interface were rejected.",
+            EvaluationReasonCode.INCOMPLETE_DATA, None,
+        )
     if missing_scope:
-        return EvaluationStatus.INSUFFICIENT_DATA, "A link-local or loopback address has no reported scope.", None
+        return (
+            EvaluationStatus.INSUFFICIENT_DATA, "A link-local or loopback address has no reported scope.",
+            EvaluationReasonCode.INCOMPLETE_DATA, None,
+        )
     if not has_address:
         family_name = "IPv4 or IPv6"
         if family is not None:
             family_name = "IPv" + str(family)
-        return EvaluationStatus.NOT_MATCHED, "The interface reports no " + family_name + " addresses.", None
+        return EvaluationStatus.NOT_MATCHED, "The interface reports no " + family_name + " addresses.", None, None
     if has_loopback:
-        return EvaluationStatus.NOT_MATCHED, loopback_reason, None
-    return EvaluationStatus.NOT_MATCHED, "Addresses were reported in the evaluated family or families.", None
+        return EvaluationStatus.NOT_MATCHED, loopback_reason, None, None
+    return EvaluationStatus.NOT_MATCHED, "Addresses were reported in the evaluated family or families.", None, None
 
 
 def _evaluate_addresses(context, rule_id, family, match, title, description):
@@ -226,9 +256,9 @@ def _evaluate_addresses(context, rule_id, family, match, title, description):
     evaluations = []
     findings = []
     for interface in result.value.interfaces:
-        status, reason, witness = _evaluate_interface_addresses(interface, family, match)
+        status, reason, reason_code, witness = _evaluate_interface_addresses(interface, family, match)
         name = interface.interface_name
-        evaluations.append(RuleEvaluation(rule_id, status, name, reason))
+        evaluations.append(RuleEvaluation(rule_id, status, name, reason, reason_code))
         if witness is not None:
             findings.append(_finding(
                 rule_id, interface, "local_ip", title, description, local_address_evidence(name, witness),

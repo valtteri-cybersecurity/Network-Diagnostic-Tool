@@ -16,11 +16,11 @@ that the system needs none.
 """
 
 from network_diagnostic.diagnostic_analysis.context import (
-    AnalysisContext, Availability, ping_result, result_availability,
+    AnalysisContext, Availability, availability_reason_code, ping_result, result_availability,
 )
 from network_diagnostic.diagnostic_analysis.evidence import ping_evidence
 from network_diagnostic.diagnostic_analysis.models import (
-    DiagnosticFinding, EvaluationStatus, RuleEvaluation, RuleResult, Severity,
+    DiagnosticFinding, EvaluationReasonCode, EvaluationStatus, RuleEvaluation, RuleResult, Severity,
 )
 
 RULE_ID = "NET_004"
@@ -45,12 +45,14 @@ UNUSABLE_REASONS = {
 }
 
 
-def _insufficient(reason: str) -> RuleResult:
-    return RuleResult(evaluations=(RuleEvaluation(RULE_ID, EvaluationStatus.INSUFFICIENT_DATA, TARGET, reason),))
+def _insufficient(reason: str, reason_code: EvaluationReasonCode) -> RuleResult:
+    evaluation = RuleEvaluation(RULE_ID, EvaluationStatus.INSUFFICIENT_DATA, TARGET, reason, reason_code)
+    return RuleResult(evaluations=(evaluation,))
 
 
-def _not_applicable(reason: str) -> RuleResult:
-    return RuleResult(evaluations=(RuleEvaluation(RULE_ID, EvaluationStatus.NOT_APPLICABLE, TARGET, reason),))
+def _not_applicable(reason: str, reason_code: EvaluationReasonCode) -> RuleResult:
+    evaluation = RuleEvaluation(RULE_ID, EvaluationStatus.NOT_APPLICABLE, TARGET, reason, reason_code)
+    return RuleResult(evaluations=(evaluation,))
 
 
 def _finding_evidence(result) -> tuple:
@@ -69,28 +71,36 @@ def evaluate_gateway_icmp_no_response(context: AnalysisContext) -> RuleResult:
     result = ping_result(context, PING_TARGET)
     availability = result_availability(result)
     if availability is Availability.NOT_PRESENT or availability is Availability.NOT_REQUESTED:
-        return _not_applicable("The gateway ping was not requested.")
+        return _not_applicable("The gateway ping was not requested.", availability_reason_code(availability))
     if availability is Availability.UNSUPPORTED:
-        return _not_applicable("The gateway ping is not supported on this platform.")
+        return _not_applicable(
+            "The gateway ping is not supported on this platform.", availability_reason_code(availability),
+        )
     if availability is not Availability.OBSERVED:
         # A ping result is either COMPLETED or has no value; no partial ping exists.
-        return _insufficient(UNUSABLE_REASONS[availability])
+        return _insufficient(UNUSABLE_REASONS[availability], availability_reason_code(availability))
 
     value = result.value
     sent = value.packets_sent
     received = value.packets_received
     loss = value.packet_loss_percent
     if sent is None or received is None or loss is None:
-        return _insufficient("The gateway ping did not report packet counts and loss.")
+        return _insufficient("The gateway ping did not report packet counts and loss.", EvaluationReasonCode.INCOMPLETE_DATA)
     if sent == 0:
-        return _insufficient("The gateway ping sent no packets.")
+        return _insufficient("The gateway ping sent no packets.", EvaluationReasonCode.INCOMPLETE_DATA)
     replied = received > 0
     if replied and loss >= 100:
-        return _insufficient("The gateway ping reported replies together with 100 % loss.")
+        return _insufficient(
+            "The gateway ping reported replies together with 100 % loss.", EvaluationReasonCode.INCONSISTENT_DATA,
+        )
     if not replied and loss != 100:
-        return _insufficient("The gateway ping reported no replies without 100 % loss.")
+        return _insufficient(
+            "The gateway ping reported no replies without 100 % loss.", EvaluationReasonCode.INCONSISTENT_DATA,
+        )
     if value.reachable is not None and value.reachable != replied:
-        return _insufficient("The gateway ping reachability contradicts its reply count.")
+        return _insufficient(
+            "The gateway ping reachability contradicts its reply count.", EvaluationReasonCode.INCONSISTENT_DATA,
+        )
     if replied:
         return RuleResult(evaluations=(RuleEvaluation(RULE_ID, EvaluationStatus.NOT_MATCHED, TARGET),))
 
@@ -125,7 +135,10 @@ def _operation_target(name: str) -> str:
 def _not_requested_fallback(rule_id: str) -> RuleResult:
     """No ping of the rule's targets is in the snapshot: one untargeted evaluation."""
     reason = "None of the ping targets used by this rule was requested."
-    return RuleResult(evaluations=(RuleEvaluation(rule_id, EvaluationStatus.NOT_APPLICABLE, None, reason),))
+    evaluation = RuleEvaluation(
+        rule_id, EvaluationStatus.NOT_APPLICABLE, None, reason, EvaluationReasonCode.NO_SUBJECT,
+    )
+    return RuleResult(evaluations=(evaluation,))
 
 
 def _unusable_reason(availability, name: str) -> str:
@@ -149,37 +162,40 @@ def _precheck(rule_id: str, name: str, result):
     availability = result_availability(result)
     if availability is Availability.NOT_PRESENT or availability is Availability.NOT_REQUESTED:
         return RuleEvaluation(
-            rule_id, EvaluationStatus.NOT_APPLICABLE, target, "The " + name + " ping was not requested.")
+            rule_id, EvaluationStatus.NOT_APPLICABLE, target, "The " + name + " ping was not requested.",
+            availability_reason_code(availability))
     if availability is Availability.UNSUPPORTED:
         return RuleEvaluation(
-            rule_id, EvaluationStatus.NOT_APPLICABLE, target, "The " + name + " ping is not supported on this platform.")
+            rule_id, EvaluationStatus.NOT_APPLICABLE, target, "The " + name + " ping is not supported on this platform.",
+            availability_reason_code(availability))
     if availability is not Availability.OBSERVED:
         return RuleEvaluation(
-            rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, _unusable_reason(availability, name))
+            rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, _unusable_reason(availability, name),
+            availability_reason_code(availability))
     return None
 
 
 def _count_problem(value, name: str):
-    """A reason when packet counts, loss and reachability are missing or contradict each other."""
+    """(reason, reason_code) when packet counts, loss and reachability are missing or contradict each other."""
     sent = value.packets_sent
     received = value.packets_received
     loss = value.packet_loss_percent
     prefix = "The " + name + " ping "
     if sent is None or received is None or loss is None:
-        return prefix + "did not report packet counts and loss."
+        return prefix + "did not report packet counts and loss.", EvaluationReasonCode.INCOMPLETE_DATA
     if sent == 0:
-        return prefix + "sent no packets."
+        return prefix + "sent no packets.", EvaluationReasonCode.INCOMPLETE_DATA
     # Snapshot validation already rejects received > sent and a loss outside 0 to 100.
     if received == 0 and loss != 100:
-        return prefix + "reported no replies without 100 % loss."
+        return prefix + "reported no replies without 100 % loss.", EvaluationReasonCode.INCONSISTENT_DATA
     if received > 0 and loss >= 100:
-        return prefix + "reported replies together with 100 % loss."
+        return prefix + "reported replies together with 100 % loss.", EvaluationReasonCode.INCONSISTENT_DATA
     if received == sent and loss != 0:
-        return prefix + "reported all replies together with packet loss."
+        return prefix + "reported all replies together with packet loss.", EvaluationReasonCode.INCONSISTENT_DATA
     if received < sent and loss <= 0:
-        return prefix + "reported missing replies without packet loss."
+        return prefix + "reported missing replies without packet loss.", EvaluationReasonCode.INCONSISTENT_DATA
     if value.reachable is not None and value.reachable != (received > 0):
-        return prefix + "reachability contradicts its reply count."
+        return prefix + "reachability contradicts its reply count.", EvaluationReasonCode.INCONSISTENT_DATA
     return None
 
 
@@ -217,7 +233,8 @@ def _no_response_one(rule_id: str, name: str, result, title: str, description: s
     value = result.value
     problem = _count_problem(value, name)
     if problem is not None:
-        return RuleEvaluation(rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, problem), None
+        problem_text, problem_code = problem
+        return RuleEvaluation(rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, problem_text, problem_code), None
     if value.packets_received > 0:
         return RuleEvaluation(rule_id, EvaluationStatus.NOT_MATCHED, target), None
     finding = _make_finding(rule_id, name, result, Severity.WARNING, title, description)
@@ -275,7 +292,8 @@ def _partial_loss_one(rule_id: str, name: str, result):
     value = result.value
     problem = _count_problem(value, name)
     if problem is not None:
-        return RuleEvaluation(rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, problem), None
+        problem_text, problem_code = problem
+        return RuleEvaluation(rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, problem_text, problem_code), None
     if value.packets_received == 0 or value.packets_received == value.packets_sent:
         return RuleEvaluation(rule_id, EvaluationStatus.NOT_MATCHED, target), None
     # INFO: three Echo Requests are too few to weigh a partial loss (Tech Lead review, phase 16.4).

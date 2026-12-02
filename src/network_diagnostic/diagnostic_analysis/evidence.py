@@ -23,7 +23,7 @@ SSID) and resolver search domains are not turned into evidence.
 from network_diagnostic.common.exceptions import ValidationError
 from network_diagnostic.common.validation import validate_interface_name
 from network_diagnostic.diagnostic_analysis.context import has_default_route, is_field_usable, is_usable
-from network_diagnostic.diagnostic_analysis.models import MAX_TARGET_LENGTH, Evidence
+from network_diagnostic.diagnostic_analysis.models import MAX_TARGET_LENGTH, MAX_TEXT_LENGTH, Evidence
 from network_diagnostic.diagnostic_analysis.route_observations import ipv4_default_routes
 from network_diagnostic.diagnostics.system.models import SystemInfo
 
@@ -209,12 +209,24 @@ def _is_interface_name(value) -> bool:
     return True
 
 
+def _bounded_text(value):
+    """The text, or None when it is longer than evidence can hold.
+
+    Snapshot validation does not bound every reported text; an overlong value
+    is recorded as missing instead of failing the whole analysis.
+    """
+    if type(value) is str and len(value) > MAX_TEXT_LENGTH:
+        return None
+    return value
+
+
 def interfaces_evidence(result) -> tuple:
     """Device type and state that NetworkManager reports, per device.
 
     The state is NetworkManager's view, not the kernel link state. Devices
     without a valid interface name cannot be targeted and are only counted.
     An unavailable result (for example no nmcli) is not an interface failure.
+    A type or state longer than MAX_TEXT_LENGTH is missing (None) evidence.
     """
     items = _start(result)
     if not is_usable(result):
@@ -224,16 +236,25 @@ def interfaces_evidence(result) -> tuple:
         if not _is_interface_name(device.device):
             unnamed_count += 1
             continue
-        items.append(Evidence("interfaces", "interface_type", device.interface_type, device.device))
-        items.append(Evidence("interfaces", "state", device.state, device.device))
+        items.append(Evidence("interfaces", "interface_type", _bounded_text(device.interface_type), device.device))
+        items.append(Evidence("interfaces", "state", _bounded_text(device.state), device.device))
     items.append(Evidence("interfaces", "device_count", len(result.value)))
     items.append(Evidence("interfaces", "unnamed_device_count", unnamed_count))
     return tuple(items)
 
 
 def socket_target(socket):
-    """The target protocol:address:port of a listening socket, or None when it cannot be built."""
+    """The target protocol:address:port of a listening socket, or None when it cannot be built.
+
+    A protocol that contains ":" has no unambiguous target and gives None.
+    """
     if socket.protocol is None or socket.local_address is None or socket.local_port is None:
+        return None
+    # The target joins protocol, address and port with ":". A protocol without ":" and
+    # a port without ":" (snapshot validation allows only digits or *) make the joined
+    # target unambiguous, so two different sockets cannot share a target, for example
+    # ("tcp:1", "::", "22") and ("tcp", "1::", "22").
+    if ":" in socket.protocol:
         return None
     target = socket.protocol + ":" + socket.local_address + ":" + socket.local_port
     if len(target) > MAX_TARGET_LENGTH:
@@ -261,7 +282,7 @@ def sockets_evidence(result) -> tuple:
         items.append(Evidence("listening_sockets", "protocol", socket.protocol, target))
         items.append(Evidence("listening_sockets", "local_address", socket.local_address, target))
         items.append(Evidence("listening_sockets", "local_port", socket.local_port, target))
-        items.append(Evidence("listening_sockets", "state", socket.state, target))
+        items.append(Evidence("listening_sockets", "state", _bounded_text(socket.state), target))
     items.append(Evidence("listening_sockets", "socket_count", len(result.value)))
     items.append(Evidence("listening_sockets", "untargeted_socket_count", untargeted_count))
     return tuple(items)

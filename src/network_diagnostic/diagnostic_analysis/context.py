@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
+from network_diagnostic.diagnostic_analysis.models import EvaluationReasonCode
 from network_diagnostic.snapshot.models import CollectionResult, DiagnosticSnapshot
 from network_diagnostic.snapshot.status import (
     COLLECTION_ISSUE_MESSAGES, CollectionStatus, SKIPPED_ISSUE_CODES, TIMEOUT_ISSUE_CODES,
@@ -45,6 +46,17 @@ class Availability(Enum):
 SOURCE_UNAVAILABLE_CODES = ("command_unavailable", "command_not_found", "command_untrusted", "file_missing")
 PERMISSION_DENIED_CODES = ("command_permission_denied", "file_permission_denied")
 UNSUPPORTED_CODES = ("unsupported_platform", "unsupported_operation")
+AVAILABILITY_REASON_CODES = {
+    Availability.NOT_PRESENT: EvaluationReasonCode.NOT_PRESENT,
+    Availability.NOT_REQUESTED: EvaluationReasonCode.NOT_REQUESTED,
+    Availability.UNSUPPORTED: EvaluationReasonCode.UNSUPPORTED,
+    Availability.TIME_BUDGET_EXHAUSTED: EvaluationReasonCode.TIME_BUDGET_EXHAUSTED,
+    Availability.TIMEOUT: EvaluationReasonCode.TIMEOUT,
+    Availability.SOURCE_UNAVAILABLE: EvaluationReasonCode.SOURCE_UNAVAILABLE,
+    Availability.PERMISSION_DENIED: EvaluationReasonCode.PERMISSION_DENIED,
+    Availability.DEPENDENCY_UNAVAILABLE: EvaluationReasonCode.DEPENDENCY_UNAVAILABLE,
+    Availability.FAILED: EvaluationReasonCode.COLLECTION_FAILED,
+}
 USABLE_STATUSES = (CollectionStatus.COMPLETED, CollectionStatus.PARTIAL)
 
 
@@ -94,6 +106,13 @@ def availability_of_code(code: str) -> Availability:
     raise ValueError("unknown collection issue code")
 
 
+def availability_reason_code(availability: Availability) -> EvaluationReasonCode:
+    """The reason code of an unusable availability; OBSERVED and PARTIAL raise ValueError."""
+    if availability not in AVAILABILITY_REASON_CODES:
+        raise ValueError("an observed or partial availability has no reason code")
+    return AVAILABILITY_REASON_CODES[availability]
+
+
 def _attempted_codes(result: CollectionResult) -> list:
     """Issue codes of the parts that were attempted (not skipped by the budget)."""
     codes = []
@@ -129,6 +148,10 @@ def result_availability(result: Optional[CollectionResult]) -> Availability:
         return Availability.TIME_BUDGET_EXHAUSTED
 
     codes = _attempted_codes(result)
+    if not codes:
+        # Every part was skipped by the shared time budget, so no cause was
+        # observed; do not default to a permission or dependency cause.
+        return Availability.TIME_BUDGET_EXHAUSTED
     if status is CollectionStatus.UNAVAILABLE:
         for code in codes:
             if code != "dependency_unavailable":
