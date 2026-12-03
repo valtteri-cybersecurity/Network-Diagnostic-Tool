@@ -31,13 +31,14 @@ a normal response and no technical failure.
 """
 
 from network_diagnostic.diagnostic_analysis.context import (
-    AnalysisContext, Availability, field_availability, is_usable, issue_codes, result_availability,
+    AnalysisContext, Availability, availability_reason_code, field_availability, is_usable, issue_codes,
+    result_availability,
 )
 from network_diagnostic.diagnostic_analysis.evidence import (
     address_lookup_evidence, dns_configuration_evidence, dns_latency_evidence, dns_query_evidence,
 )
 from network_diagnostic.diagnostic_analysis.models import (
-    DiagnosticFinding, EvaluationStatus, RuleEvaluation, RuleResult, Severity,
+    DiagnosticFinding, EvaluationReasonCode, EvaluationStatus, RuleEvaluation, RuleResult, Severity,
 )
 from network_diagnostic.snapshot.status import CollectionStatus
 
@@ -73,25 +74,33 @@ UNUSABLE_REASONS = {
 }
 
 
-def _result(rule_id, status, target, reason) -> RuleResult:
-    return RuleResult(evaluations=(RuleEvaluation(rule_id, status, target, reason),))
+def _result(rule_id, status, target, reason, reason_code=None) -> RuleResult:
+    """One evaluation; reason_code is required for INSUFFICIENT_DATA and NOT_APPLICABLE."""
+    return RuleResult(evaluations=(RuleEvaluation(rule_id, status, target, reason, reason_code),))
 
 
 def _not_evaluable(rule_id, target, result, subject) -> RuleResult:
     """INSUFFICIENT_DATA or NOT_APPLICABLE for a result without a usable value."""
     availability = result_availability(result)
     if availability is Availability.NOT_PRESENT or availability is Availability.NOT_REQUESTED:
-        return _result(rule_id, EvaluationStatus.NOT_APPLICABLE, target, subject + " was not requested.")
+        return _result(
+            rule_id, EvaluationStatus.NOT_APPLICABLE, target, subject + " was not requested.",
+            availability_reason_code(availability),
+        )
     if availability is Availability.UNSUPPORTED:
         return _result(
             rule_id, EvaluationStatus.NOT_APPLICABLE, target, subject + " is not supported on this platform.",
+            availability_reason_code(availability),
         )
     if availability is Availability.FAILED and NO_RESPONSE_CODE in issue_codes(result):
         return _result(
             rule_id, EvaluationStatus.INSUFFICIENT_DATA, target,
-            "No DNS server replied, so the DNS response status is unknown.",
+            "No DNS server replied, so the DNS response status is unknown.", EvaluationReasonCode.DNS_NO_RESPONSE,
         )
-    return _result(rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, subject + UNUSABLE_REASONS[availability])
+    return _result(
+        rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, subject + UNUSABLE_REASONS[availability],
+        availability_reason_code(availability),
+    )
 
 
 def _select(evidence, fields) -> tuple:
@@ -131,16 +140,19 @@ def evaluate_name_lookup_no_address(context: AnalysisContext) -> RuleResult:
         return _result(
             DNS_001, EvaluationStatus.INSUFFICIENT_DATA, QUERY_TARGET,
             "The system name lookup did not report whether the name was resolved.",
+            EvaluationReasonCode.INCOMPLETE_DATA,
         )
     if resolved and address is None:
         return _result(
             DNS_001, EvaluationStatus.INSUFFICIENT_DATA, QUERY_TARGET,
             "The system name lookup reported a resolved name without an address.",
+            EvaluationReasonCode.INCONSISTENT_DATA,
         )
     if not resolved and address is not None:
         return _result(
             DNS_001, EvaluationStatus.INSUFFICIENT_DATA, QUERY_TARGET,
             "The system name lookup reported an address for a name that it did not resolve.",
+            EvaluationReasonCode.INCONSISTENT_DATA,
         )
     if resolved:
         return _result(DNS_001, EvaluationStatus.NOT_MATCHED, QUERY_TARGET, None)
@@ -190,6 +202,7 @@ def _response_status_result(context, rule_id, status_text, severity, finding_id,
         return _result(
             rule_id, EvaluationStatus.INSUFFICIENT_DATA, LATENCY_TARGET,
             "The DNS response measurement did not report a response status.",
+            EvaluationReasonCode.INCOMPLETE_DATA,
         )
     if observed != status_text:
         return _result(rule_id, EvaluationStatus.NOT_MATCHED, LATENCY_TARGET, None)
@@ -255,12 +268,14 @@ def evaluate_resolver_configuration_limitation(context: AnalysisContext) -> Rule
             finding_id="DNS_004.no_nameserver", rule_id=DNS_004, category=CATEGORY, severity=Severity.WARNING,
             title=DNS_004_EMPTY_TITLE, description=DNS_004_EMPTY_DESCRIPTION,
             evidence=_select(evidence, CONFIGURATION_FIELDS_EMPTY), target=CONFIGURATION_TARGET,
+            discriminator="no_nameserver",
         ))
     if count > GLIBC_NAMESERVER_LIMIT:
         findings.append(DiagnosticFinding(
             finding_id="DNS_004.nameserver_limit", rule_id=DNS_004, category=CATEGORY, severity=Severity.INFO,
             title=DNS_004_LIMIT_TITLE, description=DNS_004_LIMIT_DESCRIPTION,
             evidence=_select(evidence, CONFIGURATION_FIELDS_LIMIT), target=CONFIGURATION_TARGET,
+            discriminator="nameserver_limit",
         ))
     if not findings:
         return _result(DNS_004, EvaluationStatus.NOT_MATCHED, CONFIGURATION_TARGET, None)
@@ -297,6 +312,7 @@ def _family_finding(position, name, result) -> DiagnosticFinding:
         finding_id=DNS_008 + "." + str(position) + "." + name, rule_id=DNS_008, category=CATEGORY,
         severity=severity, title=title, description=description,
         evidence=_select(address_lookup_evidence(result), fields), target=result.operation_id,
+        discriminator=name,
     )
 
 
@@ -310,7 +326,9 @@ def _evaluate_address_lookup(position, result) -> tuple:
     value = result.value
     if value.ipv4 is None or value.ipv6 is None:
         reason = "The address lookup has no per-family results."
-        return RuleEvaluation(DNS_008, EvaluationStatus.INSUFFICIENT_DATA, target, reason), []
+        return RuleEvaluation(
+            DNS_008, EvaluationStatus.INSUFFICIENT_DATA, target, reason, EvaluationReasonCode.INCOMPLETE_DATA,
+        ), []
 
     findings = []
     unevaluated = False
@@ -323,7 +341,9 @@ def _evaluate_address_lookup(position, result) -> tuple:
         return RuleEvaluation(DNS_008, EvaluationStatus.MATCHED, target), findings
     if unevaluated:
         reason = "An address family lookup did not complete, so its addresses are unknown."
-        return RuleEvaluation(DNS_008, EvaluationStatus.INSUFFICIENT_DATA, target, reason), []
+        return RuleEvaluation(
+            DNS_008, EvaluationStatus.INSUFFICIENT_DATA, target, reason, EvaluationReasonCode.INCOMPLETE_DATA,
+        ), []
     return RuleEvaluation(DNS_008, EvaluationStatus.NOT_MATCHED, target), []
 
 
@@ -333,6 +353,7 @@ def evaluate_address_family_lookup_failure(context: AnalysisContext) -> RuleResu
     if not results:
         return _result(
             DNS_008, EvaluationStatus.NOT_APPLICABLE, None, "No address lookup was requested.",
+            EvaluationReasonCode.NOT_REQUESTED,
         )
     evaluations = []
     findings = []

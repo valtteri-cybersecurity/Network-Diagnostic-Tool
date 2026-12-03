@@ -270,7 +270,8 @@ def test_finding_has_no_callable_or_command_fields():
     names = []
     for item in dataclasses.fields(DiagnosticFinding):
         names.append(item.name)
-    assert names == ["finding_id", "rule_id", "category", "severity", "title", "description", "evidence", "target"]
+    assert names == ["finding_id", "rule_id", "category", "severity", "title", "description", "evidence", "target",
+                     "discriminator"]
 
 
 def test_finding_target_is_optional_and_validated():
@@ -527,7 +528,7 @@ def test_report_rejects_findings_that_contradict_its_evaluations(findings, evalu
 
 
 def test_report_accepts_several_findings_of_one_matched_evaluation():
-    second = make_finding(finding_id="finding-2", title="Another observation")
+    second = make_finding(finding_id="finding-2", title="Another observation", discriminator="another")
 
     report = AnalysisReport(SNAPSHOT_ID, "1", findings=(make_finding(), second), evaluations=(MATCHED_GATEWAY,))
 
@@ -624,7 +625,7 @@ def test_rule_result_without_findings_keeps_every_other_status(status):
 def test_rule_result_matches_findings_to_targeted_evaluations():
     result = RuleResult(
         evaluations=(evaluation(target="eth0"), evaluation(EvaluationStatus.NOT_MATCHED, target="wlan0")),
-        findings=(make_finding(finding_id="f-eth0-1", target="eth0"), make_finding(finding_id="f-eth0-2", target="eth0")),
+        findings=(make_finding(finding_id="f-eth0-1", target="eth0"), make_finding(finding_id="f-eth0-2", target="eth0", discriminator="second")),
     )
 
     assert len(result.findings) == 2

@@ -28,11 +28,11 @@ finding evidence includes the statistics source of the interface.
 """
 
 from network_diagnostic.diagnostic_analysis.context import (
-    AnalysisContext, Availability, is_usable, result_availability,
+    AnalysisContext, Availability, availability_reason_code, is_usable, result_availability,
 )
 from network_diagnostic.diagnostic_analysis.evidence import interface_statistics_evidence
 from network_diagnostic.diagnostic_analysis.models import (
-    DiagnosticFinding, EvaluationStatus, RuleEvaluation, RuleResult, Severity,
+    DiagnosticFinding, EvaluationReasonCode, EvaluationStatus, RuleEvaluation, RuleResult, Severity,
 )
 
 CATEGORY = "link"
@@ -59,8 +59,10 @@ UNUSABLE_REASONS = {
 }
 
 
-def _section_evaluation(rule_id: str, status: EvaluationStatus, reason: str) -> RuleResult:
-    evaluation = RuleEvaluation(rule_id, status, SECTION_TARGET, reason)
+def _section_evaluation(
+    rule_id: str, status: EvaluationStatus, reason: str, reason_code: EvaluationReasonCode,
+) -> RuleResult:
+    evaluation = RuleEvaluation(rule_id, status, SECTION_TARGET, reason, reason_code)
     return RuleResult(evaluations=(evaluation,))
 
 
@@ -92,27 +94,35 @@ def _evaluate_counter(
     if availability is Availability.NOT_PRESENT:
         return _section_evaluation(
             rule_id, EvaluationStatus.NOT_APPLICABLE, "The snapshot has no interface statistics section.",
+            availability_reason_code(availability),
         )
     if availability is Availability.NOT_REQUESTED:
         return _section_evaluation(
             rule_id, EvaluationStatus.NOT_APPLICABLE, "Interface statistics were not requested.",
+            availability_reason_code(availability),
         )
     if availability is Availability.UNSUPPORTED:
         return _section_evaluation(
             rule_id, EvaluationStatus.NOT_APPLICABLE, "Interface statistics are not supported on this platform.",
+            availability_reason_code(availability),
         )
     if not is_usable(result):
-        return _section_evaluation(rule_id, EvaluationStatus.INSUFFICIENT_DATA, UNUSABLE_REASONS[availability])
+        return _section_evaluation(
+            rule_id, EvaluationStatus.INSUFFICIENT_DATA, UNUSABLE_REASONS[availability],
+            availability_reason_code(availability),
+        )
 
     interfaces = result.value.interfaces
     if not interfaces:
         return _section_evaluation(
             rule_id, EvaluationStatus.NOT_APPLICABLE, "The interface statistics report no interfaces.",
+            EvaluationReasonCode.NO_SUBJECT,
         )
     if _has_duplicate_names(interfaces):
         return _section_evaluation(
             rule_id, EvaluationStatus.INSUFFICIENT_DATA,
             "The interface statistics contain duplicate interface names, so counters cannot be assigned.",
+            EvaluationReasonCode.INCONSISTENT_DATA,
         )
 
     counter_field = direction + "." + counter
@@ -128,7 +138,7 @@ def _evaluate_counter(
         if counters is None:
             evaluations.append(RuleEvaluation(
                 rule_id, EvaluationStatus.INSUFFICIENT_DATA, name,
-                "The interface reported no " + direction + " counters.",
+                "The interface reported no " + direction + " counters.", EvaluationReasonCode.INCOMPLETE_DATA,
             ))
             continue
         value = counters.errors
@@ -138,6 +148,7 @@ def _evaluate_counter(
             evaluations.append(RuleEvaluation(
                 rule_id, EvaluationStatus.INSUFFICIENT_DATA, name,
                 "The " + counter_field + " counter was not reported or was invalid.",
+                EvaluationReasonCode.INCOMPLETE_DATA,
             ))
             continue
         if value == 0:

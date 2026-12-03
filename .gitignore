@@ -31,3 +31,7 @@ AGENTS.md
 /docs/
 /docker.lab.txt
 /docker_lab.txt
+
+# Local AI context transfer and agent test artifacts
+/PROJECT_CONTEXT.md
+/.phase16_3/

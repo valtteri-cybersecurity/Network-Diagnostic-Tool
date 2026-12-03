@@ -1,4 +1,4 @@
-"""Phase 15.4: snapshot collection -> analysis context -> evidence -> rule engine.
+"""Integration from snapshot collection to validated analysis.
 
 Snapshots are collected by the real snapshot collector; only the command runner
 seam of each diagnostic module is replaced, so no command runs. The production
@@ -264,3 +264,187 @@ def test_missing_network_manager_is_an_informational_collection_finding(monkeypa
     assert sys_findings[0].target == "interfaces"
     assert sys_findings[0].severity is Severity.INFO
     assert evaluation(execution, "NET_004", "ping.gateway").status is E.NOT_MATCHED
+
+
+IP_ADDRESS_COMMAND = ("ip", "-j", "address", "show")
+IP_LINK_COMMAND = ("ip", "-j", "-s", "link", "show")
+
+
+def collect_interface_sections(monkeypatch, address_command_failed=False, ping_targets=()):
+    """Run the real collector and parser with simulated iproute2 observations."""
+    outputs = {
+        IP_ADDRESS_COMMAND: "interface_analysis_addresses.json",
+        IP_LINK_COMMAND: "interface_analysis_links.json",
+    }
+
+    def run_ip(arguments, **options):
+        command = tuple(arguments)
+        if command == IP_ADDRESS_COMMAND and address_command_failed:
+            raise CommandExecutionError("example raw command failure")
+        output = FIXTURES.joinpath("network", outputs[command]).read_text(encoding="utf-8")
+        return CommandResult(list(arguments), output, "", 0, 0.0)
+
+    runner = Mock(side_effect=run_ip)
+    monkeypatch.setattr(interfaces_collector, "run_command", runner)
+    monkeypatch.setattr(snapshot_collector, "_is_linux", Mock(return_value=True))
+    snapshot = diagnostic_service.collect_diagnostic_snapshot(
+        **NOTHING_ELSE, ping_targets=ping_targets, include_local_addresses=True, include_interface_statistics=True,
+    )
+    assert runner.call_count == 2
+    runner.reset_mock()
+    runner.side_effect = AssertionError("Analysis cannot collect additional observations")
+    return snapshot, runner
+
+
+def test_interface_sections_flow_through_public_analysis(monkeypatch):
+    snapshot, runner = collect_interface_sections(monkeypatch)
+    original = copy.deepcopy(snapshot)
+
+    report = diagnostic_service.analyze_snapshot(snapshot)
+
+    assert report == diagnostic_service.analyze_snapshot(copy.deepcopy(snapshot))
+    assert snapshot == original
+    runner.assert_not_called()
+    assert report.ruleset_version == "0.8.0"
+    assert report.conclusions == ()
+    actual = []
+    for finding in report.findings:
+        actual.append(finding.finding_id)
+        assert finding.severity is Severity.INFO
+        assert finding.title.isascii()
+        assert finding.description.isascii()
+    assert actual == ["IFACE_001.7", "IP_001.7", "IP_002.7", "IP_002.4", "IP_003.7"]
+    assert len(set(actual)) == len(actual)
+    assert evaluation(report, "IFACE_001", "br0").status is E.NOT_MATCHED
+    assert evaluation(report, "IFACE_003", "lo").status is E.NOT_MATCHED
+    assert "loopback address was reported" in evaluation(report, "IP_002", "lo").reason
+    assert "no IPv4 addresses" in evaluation(report, "IP_001", "veth1").reason
+    assert evaluation(report, "NET_001", None).status is E.NOT_APPLICABLE
+    assert findings(report, "IP_003")[0].evidence == (
+        Evidence("local_addresses", "ipv6.link_address", "fe80::2/64", "veth0"),
+        Evidence("local_addresses", "ipv6.address_flag.tentative", "fe80::2/64", "veth0"),
+    )
+
+
+def test_failed_address_collection_does_not_replace_link_evidence_or_duplicate_sys(monkeypatch):
+    snapshot, runner = collect_interface_sections(monkeypatch, address_command_failed=True)
+
+    report = diagnostic_service.analyze_snapshot(snapshot)
+
+    runner.assert_not_called()
+    assert evaluation(report, "IFACE_001", "veth0").status is E.MATCHED
+    for rule_id in ("IP_001", "IP_002", "IP_003", "IP_004"):
+        assert evaluation(report, rule_id, "local_addresses").status is E.INSUFFICIENT_DATA
+        assert not findings(report, rule_id)
+    failure, = findings(report, "SYS_001")
+    assert failure.target == "local_addresses"
+    assert "example raw command failure" not in repr(report)
+
+
+@pytest.mark.parametrize("route_command_failed", [False, True])
+def test_routing_collection_flows_through_public_analysis(monkeypatch, route_command_failed):
+    rows = (
+        "default via 192.0.2.1 dev eth0 proto dhcp src 192.0.2.10 metric 100\n"
+        "default dev ppp0 proto static scope link metric 200\n"
+        "blackhole default metric 250\n"
+    )
+
+    def run_route(arguments, **options):
+        if arguments == ["hostname"]:
+            return CommandResult(arguments, "private-host\n", "", 0, 0.0)
+        assert arguments == ["ip", "-4", "route"]
+        if route_command_failed:
+            raise CommandExecutionError("example raw routing failure")
+        return CommandResult(arguments, rows, "", 0, 0.0)
+
+    runner = Mock(side_effect=run_route)
+    monkeypatch.setattr(routing_collector, "run_command", runner)
+    monkeypatch.setattr(snapshot_collector, "_is_linux", Mock(return_value=True))
+    request = dict(NOTHING_ELSE)
+    request["include_routing"] = True
+    snapshot = diagnostic_service.collect_diagnostic_snapshot(**request, ping_targets=())
+    assert runner.call_count == 2
+    original = copy.deepcopy(snapshot)
+    runner.reset_mock()
+    runner.side_effect = AssertionError("Analysis cannot collect additional observations")
+
+    report = diagnostic_service.analyze_snapshot(snapshot)
+
+    runner.assert_not_called()
+    assert snapshot == original
+    assert report == diagnostic_service.analyze_snapshot(original)
+    assert report.conclusions == ()
+    assert evaluation(report, "ROUTE_005", "ipv4").status is E.NOT_APPLICABLE
+    assert "private-host" not in repr(report)
+    if route_command_failed:
+        failure, partial = report.findings
+        assert failure.rule_id == "SYS_001"
+        assert partial.rule_id == "SYS_006"
+        assert evaluation(report, "ROUTE_001", "ipv4").status is E.INSUFFICIENT_DATA
+        assert evaluation(report, "ROUTE_002", "ipv4").status is E.INSUFFICIENT_DATA
+        assert "example raw routing failure" not in repr(report)
+    else:
+        present, multiple, special = report.findings
+        assert present.finding_id == "ROUTE_001.ipv4"
+        assert multiple.finding_id == "ROUTE_003.ipv4"
+        assert special.finding_id == "ROUTE_006.ipv4"
+        assert Evidence("routing", "metric", 200, "ipv4.default.2") in multiple.evidence
+        assert Evidence("routing", "gateway", None, "ipv4.default.2") in multiple.evidence
+        assert Evidence("routing", "route_type", "blackhole", "ipv4.default.3") in special.evidence
+        assert evaluation(report, "ROUTE_004", "ipv4").status is E.NOT_MATCHED
+
+
+def test_named_loopback_state_and_icmp_loss_have_independent_evidence(monkeypatch):
+    ping_runner = Mock(return_value=CommandResult(
+        ["ping"], "3 packets transmitted, 0 received, 100% packet loss, time 2000ms\n", "", 1, 0.0,
+    ))
+    monkeypatch.setattr(icmp_collector, "run_command", ping_runner)
+    snapshot, runner = collect_interface_sections(monkeypatch, ping_targets=("localhost",))
+    loopback = snapshot.interface_statistics.value.interfaces[0]
+    loopback.administrative_up = False
+    loopback.operational_state = "DOWN"
+    ping_runner.assert_called_once()
+    ping_runner.reset_mock()
+
+    report = diagnostic_service.analyze_snapshot(snapshot)
+
+    runner.assert_not_called()
+    ping_runner.assert_not_called()
+    configuration, = findings(report, "IFACE_003")
+    measurement, = findings(report, "NET_001")
+    assert configuration.target == "lo"
+    assert measurement.target == "ping.localhost"
+    assert configuration.evidence[0].operation_id == "interface_statistics"
+    assert measurement.evidence[0].operation_id == "ping.localhost"
+    conclusion, = report.conclusions
+    assert conclusion.conclusion_id == "CORR_002.localhost"
+    assert conclusion.supporting_findings == (configuration.finding_id, measurement.finding_id)
+
+
+@pytest.mark.parametrize("filename, dns_rule", [("dig_nxdomain.txt", "DNS_005"), ("dig_servfail.txt", "DNS_006")])
+def test_same_name_dns_correlation_uses_both_collected_operations(monkeypatch, filename, dns_rule):
+    output = FIXTURES.joinpath("dns", filename).read_text(encoding="utf-8")
+
+    def run_dns(arguments, **options):
+        assert arguments[-1] == "example.com"
+        if arguments[0] == "getent":
+            return CommandResult(arguments, "", "", 2, 0.0)
+        assert arguments[0] == "dig"
+        return CommandResult(arguments, output, "", 0, 0.0)
+
+    runner = Mock(side_effect=run_dns)
+    monkeypatch.setattr(dns_collector, "run_command", runner)
+    monkeypatch.setattr(snapshot_collector, "_is_linux", Mock(return_value=True))
+    request = dict(NOTHING_ELSE)
+    request.update(include_dns_query=True, include_dns_latency=True)
+    snapshot = diagnostic_service.collect_diagnostic_snapshot(**request, ping_targets=(), dns_hostname="example.com")
+    assert runner.call_count == 2
+    runner.reset_mock()
+    runner.side_effect = AssertionError("Correlation cannot run diagnostic commands")
+
+    report = diagnostic_service.analyze_snapshot(snapshot)
+
+    runner.assert_not_called()
+    conclusion, = report.conclusions
+    assert conclusion.conclusion_id == "CORR_003.name_lookup"
+    assert conclusion.supporting_findings == ("DNS_001.query", dns_rule + ".latency")

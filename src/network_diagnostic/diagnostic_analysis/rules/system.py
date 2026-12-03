@@ -46,7 +46,7 @@ from network_diagnostic.diagnostic_analysis.evidence import (
     collection_evidence, snapshot_budget_evidence, system_info_evidence,
 )
 from network_diagnostic.diagnostic_analysis.models import (
-    DiagnosticFinding, EvaluationStatus, RuleEvaluation, RuleResult, Severity,
+    DiagnosticFinding, EvaluationReasonCode, EvaluationStatus, RuleEvaluation, RuleResult, Severity,
 )
 from network_diagnostic.snapshot.status import CollectionStatus
 
@@ -232,6 +232,14 @@ def _reason_for_unknown(codes) -> str:
     return "The operation depends on an observation that was unavailable, so its own outcome is unknown."
 
 
+def _code_for_unknown(codes) -> EvaluationReasonCode:
+    """The reason code that matches the text chosen by _reason_for_unknown."""
+    for code in codes:
+        if code in TIME_BUDGET_CODES:
+            return EvaluationReasonCode.TIME_BUDGET_EXHAUSTED
+    return EvaluationReasonCode.DEPENDENCY_UNAVAILABLE
+
+
 def _distinct_codes(issues) -> list:
     codes = []
     for issue in issues:
@@ -258,7 +266,7 @@ def _operation_finding(rule_id, failures, result, position, code, evidence):
     return DiagnosticFinding(
         finding_id=rule_id + "." + str(position) + "." + code, rule_id=rule_id, category=CATEGORY,
         severity=_severity(target, field, code, is_usable(result)), title=title, description=description,
-        evidence=tuple(items), target=target,
+        evidence=tuple(items), target=target, discriminator=code,
     )
 
 
@@ -286,13 +294,16 @@ def _evaluate_operation(rule_id, failures, result, position):
     for code in codes:
         if code in UNKNOWN_OUTCOME_CODES:
             reason = _reason_for_unknown(codes)
-            return RuleEvaluation(rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, reason), []
+            reason_code = _code_for_unknown(codes)
+            return RuleEvaluation(rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, reason, reason_code), []
     for code in codes:
         if code in NOT_APPLICABLE_CODES:
             reason = "The operation was not requested."
+            reason_code = EvaluationReasonCode.NOT_REQUESTED
             if code != "not_requested":
                 reason = "The operation is not supported on this platform."
-            return RuleEvaluation(rule_id, EvaluationStatus.NOT_APPLICABLE, target, reason), []
+                reason_code = EvaluationReasonCode.UNSUPPORTED
+            return RuleEvaluation(rule_id, EvaluationStatus.NOT_APPLICABLE, target, reason, reason_code), []
     # Only measurement outcomes such as dns_no_response remain.
     return RuleEvaluation(rule_id, EvaluationStatus.NOT_MATCHED, target), []
 
@@ -302,7 +313,8 @@ def _evaluate_system_info(rule_id, failures, system_info, position):
     target = SYSTEM_INFO_TARGET
     if system_info is None:
         reason = "System information was not collected."
-        return RuleEvaluation(rule_id, EvaluationStatus.NOT_APPLICABLE, target, reason), []
+        reason_code = EvaluationReasonCode.NOT_PRESENT
+        return RuleEvaluation(rule_id, EvaluationStatus.NOT_APPLICABLE, target, reason, reason_code), []
     evidence = system_info_evidence(system_info)
     codes = _distinct_codes(system_info.issues)
 
@@ -322,7 +334,7 @@ def _evaluate_system_info(rule_id, failures, system_info, position):
             finding_id=rule_id + "." + str(position) + "." + code, rule_id=rule_id, category=CATEGORY,
             severity=severity, title=title,
             description="System information was not fully collected because " + cause + ".",
-            evidence=tuple(items), target=target,
+            evidence=tuple(items), target=target, discriminator=code,
         ))
     if findings:
         return RuleEvaluation(rule_id, EvaluationStatus.MATCHED, target), findings
@@ -331,10 +343,12 @@ def _evaluate_system_info(rule_id, failures, system_info, position):
             return RuleEvaluation(rule_id, EvaluationStatus.NOT_MATCHED, target), []
     if "time_budget_exhausted" in codes:
         reason = "The time budget prevented the collection, so its technical outcome is unknown."
-        return RuleEvaluation(rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, reason), []
+        reason_code = EvaluationReasonCode.TIME_BUDGET_EXHAUSTED
+        return RuleEvaluation(rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, reason, reason_code), []
     if "unsupported_platform" in codes:
         reason = "System information is not supported on this platform."
-        return RuleEvaluation(rule_id, EvaluationStatus.NOT_APPLICABLE, target, reason), []
+        reason_code = EvaluationReasonCode.UNSUPPORTED
+        return RuleEvaluation(rule_id, EvaluationStatus.NOT_APPLICABLE, target, reason, reason_code), []
     return RuleEvaluation(rule_id, EvaluationStatus.NOT_MATCHED, target), []
 
 
@@ -425,7 +439,10 @@ def evaluate_time_budget_exhausted(context: AnalysisContext) -> RuleResult:
     if not snapshot.time_budget_exhausted and interrupted == 0 and not_started == 0:
         if snapshot.time_budget_seconds is None:
             reason = "No shared time budget was set for the snapshot."
-            return RuleResult(evaluations=(RuleEvaluation(SYS_005, EvaluationStatus.NOT_APPLICABLE, None, reason),))
+            evaluation = RuleEvaluation(
+                SYS_005, EvaluationStatus.NOT_APPLICABLE, None, reason, EvaluationReasonCode.NO_SUBJECT,
+            )
+            return RuleResult(evaluations=(evaluation,))
         return RuleResult(evaluations=(RuleEvaluation(SYS_005, EvaluationStatus.NOT_MATCHED),))
 
     description = (
@@ -482,10 +499,14 @@ def evaluate_partial_collection(context: AnalysisContext) -> RuleResult:
             findings.append(_partial_finding(result, position))
         elif result.status is CollectionStatus.UNSUPPORTED:
             reason = "The operation is not supported on this platform."
-            evaluations.append(RuleEvaluation(SYS_006, EvaluationStatus.NOT_APPLICABLE, target, reason))
+            evaluations.append(RuleEvaluation(
+                SYS_006, EvaluationStatus.NOT_APPLICABLE, target, reason, EvaluationReasonCode.UNSUPPORTED,
+            ))
         elif result.status is CollectionStatus.NOT_COLLECTED and "not_requested" in _distinct_codes(result.issues):
             reason = "The operation was not requested."
-            evaluations.append(RuleEvaluation(SYS_006, EvaluationStatus.NOT_APPLICABLE, target, reason))
+            evaluations.append(RuleEvaluation(
+                SYS_006, EvaluationStatus.NOT_APPLICABLE, target, reason, EvaluationReasonCode.NOT_REQUESTED,
+            ))
         else:
             evaluations.append(RuleEvaluation(SYS_006, EvaluationStatus.NOT_MATCHED, target))
     return RuleResult(evaluations=tuple(evaluations), findings=tuple(findings))

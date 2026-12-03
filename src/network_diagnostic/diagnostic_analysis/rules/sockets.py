@@ -44,11 +44,11 @@ give INSUFFICIENT_DATA. Severity is INFO: the observation is not a problem.
 import ipaddress
 
 from network_diagnostic.diagnostic_analysis.context import (
-    AnalysisContext, Availability, result_availability,
+    AnalysisContext, Availability, availability_reason_code, result_availability,
 )
 from network_diagnostic.diagnostic_analysis.evidence import sockets_evidence
 from network_diagnostic.diagnostic_analysis.models import (
-    DiagnosticFinding, EvaluationStatus, RuleEvaluation, RuleResult, Severity,
+    DiagnosticFinding, EvaluationReasonCode, EvaluationStatus, RuleEvaluation, RuleResult, Severity,
 )
 
 SEC_001 = "SEC_001"
@@ -214,8 +214,9 @@ def _kind_matches(rule_id: str, kind: str) -> bool:
     return kind == KIND_SPECIFIC
 
 
-def _evaluation(rule_id: str, status, target: str, reason=None) -> RuleEvaluation:
-    return RuleEvaluation(rule_id, status, target, reason)
+def _evaluation(rule_id: str, status, target: str, reason=None, reason_code=None) -> RuleEvaluation:
+    """One evaluation; reason_code is required for INSUFFICIENT_DATA and NOT_APPLICABLE."""
+    return RuleEvaluation(rule_id, status, target, reason, reason_code)
 
 
 def _evaluate_socket(rule_id: str, target: str, fields: dict, index: int):
@@ -224,19 +225,23 @@ def _evaluate_socket(rule_id: str, target: str, fields: dict, index: int):
     state = fields["state"].value
     if protocol != "tcp" and protocol != "udp":
         reason = "The socket protocol is neither TCP nor UDP."
-        return _evaluation(rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, reason), None
+        return _evaluation(
+            rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, reason, EvaluationReasonCode.UNRECOGNIZED_VALUE,
+        ), None
     if protocol == "tcp" and state != "LISTEN":
         reason = "The TCP socket is not in the listening state."
-        return _evaluation(rule_id, EvaluationStatus.NOT_APPLICABLE, target, reason), None
+        return _evaluation(rule_id, EvaluationStatus.NOT_APPLICABLE, target, reason, EvaluationReasonCode.NO_SUBJECT), None
     if protocol == "udp" and state != "UNCONN":
         reason = "The UDP socket is not in the bound, unconnected state."
-        return _evaluation(rule_id, EvaluationStatus.NOT_APPLICABLE, target, reason), None
+        return _evaluation(rule_id, EvaluationStatus.NOT_APPLICABLE, target, reason, EvaluationReasonCode.NO_SUBJECT), None
 
     kind = classify_address(fields["local_address"].value)
     # An invalid address cannot pass snapshot validation; it is never treated as NOT_MATCHED.
     if kind == KIND_AMBIGUOUS or kind == KIND_INVALID:
         reason = "The socket address does not name one IP address family, so it is not classified."
-        return _evaluation(rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, reason), None
+        return _evaluation(
+            rule_id, EvaluationStatus.INSUFFICIENT_DATA, target, reason, EvaluationReasonCode.UNRECOGNIZED_VALUE,
+        ), None
     if not _kind_matches(rule_id, kind):
         return _evaluation(rule_id, EvaluationStatus.NOT_MATCHED, target), None
 
@@ -251,19 +256,28 @@ def _evaluate_socket(rule_id: str, target: str, fields: dict, index: int):
     return _evaluation(rule_id, EvaluationStatus.MATCHED, target), finding
 
 
-def _single(rule_id: str, status, reason: str) -> RuleResult:
-    return RuleResult(evaluations=(_evaluation(rule_id, status, COLLECTION_TARGET, reason),))
+def _single(rule_id: str, status, reason: str, reason_code: EvaluationReasonCode) -> RuleResult:
+    return RuleResult(evaluations=(_evaluation(rule_id, status, COLLECTION_TARGET, reason, reason_code),))
 
 
 def _evaluate_rule(context: AnalysisContext, rule_id: str) -> RuleResult:
     result = context.snapshot.listening_sockets
     availability = result_availability(result)
     if availability is Availability.NOT_PRESENT or availability is Availability.NOT_REQUESTED:
-        return _single(rule_id, EvaluationStatus.NOT_APPLICABLE, "The listening sockets were not requested.")
+        return _single(
+            rule_id, EvaluationStatus.NOT_APPLICABLE, "The listening sockets were not requested.",
+            availability_reason_code(availability),
+        )
     if availability is Availability.UNSUPPORTED:
-        return _single(rule_id, EvaluationStatus.NOT_APPLICABLE, "Listening sockets are not supported on this platform.")
+        return _single(
+            rule_id, EvaluationStatus.NOT_APPLICABLE, "Listening sockets are not supported on this platform.",
+            availability_reason_code(availability),
+        )
     if availability is not Availability.OBSERVED and availability is not Availability.PARTIAL:
-        return _single(rule_id, EvaluationStatus.INSUFFICIENT_DATA, UNUSABLE_REASONS[availability])
+        return _single(
+            rule_id, EvaluationStatus.INSUFFICIENT_DATA, UNUSABLE_REASONS[availability],
+            availability_reason_code(availability),
+        )
 
     items = sockets_evidence(result)
     targets, fields_by_target = _group_sockets(items)
@@ -280,7 +294,9 @@ def _evaluate_rule(context: AnalysisContext, rule_id: str) -> RuleResult:
             findings.append(finding)
     if untargeted > 0:
         reason = "Some sockets lack a protocol, address or port and could not be evaluated."
-        evaluations.append(_evaluation(rule_id, EvaluationStatus.INSUFFICIENT_DATA, COLLECTION_TARGET, reason))
+        evaluations.append(_evaluation(
+            rule_id, EvaluationStatus.INSUFFICIENT_DATA, COLLECTION_TARGET, reason, EvaluationReasonCode.INCOMPLETE_DATA,
+        ))
     elif not targets:
         evaluations.append(_evaluation(rule_id, EvaluationStatus.NOT_MATCHED, COLLECTION_TARGET))
     return RuleResult(evaluations=tuple(evaluations), findings=tuple(findings))

@@ -3,6 +3,7 @@
 from network_diagnostic.common.exceptions import ParsingError
 from network_diagnostic.common.models import ExecutionStatus
 from network_diagnostic.common.parsing import parse_count, parse_non_negative_number
+from network_diagnostic.common.validation import is_ascii_digits
 from network_diagnostic.diagnostics.icmp.models import PingResult
 
 # Ping prints loss rounded (%g in iputils, %.1f on macOS) or truncated to an
@@ -78,7 +79,15 @@ def parse_ping_statistics(output: str, target: str) -> PingResult:
     rtt_line = rtt_lines[0]
     if "=" not in rtt_line:
         raise ParsingError("Unable to parse latency statistics")
-    values = rtt_line.split("=", 1)[1].replace(" ms", "").strip().split("/")
+    statistics = rtt_line.split("=", 1)[1]
+    # iputils appends ", pipe N" when several replies were outstanding at once
+    # (RTT above the interval). It is the only accepted suffix.
+    statistics, separator, suffix = statistics.partition(",")
+    if separator:
+        suffix_words = suffix.split()
+        if len(suffix_words) != 2 or suffix_words[0] != "pipe" or not is_ascii_digits(suffix_words[1]):
+            raise ParsingError("Unable to parse latency statistics")
+    values = statistics.replace(" ms", "").strip().split("/")
     if len(values) != 4:
         raise ParsingError("Unable to parse latency statistics")
     parsed_values = []

@@ -1,22 +1,25 @@
 """Diagnostic snapshot and its collection results."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 from typing import Generic, Optional, TypeVar
 from uuid import UUID
 
+from network_diagnostic.common.models import ExecutionStatus
 from network_diagnostic.common.validation import is_valid_dns_target_structure
 from network_diagnostic.diagnostics.dns.models import (
-    DnsAddressResult, DnsConfiguration, DnsLatencyResult, DnsQueryResult,
+    AddressFamilyResult, DnsAddressResult, DnsConfiguration, DnsLatencyResult, DnsQueryResult,
+    LatencyAnalysis, LinkDnsServers,
 )
-from network_diagnostic.diagnostics.icmp.models import PingResult
+from network_diagnostic.diagnostics.icmp.models import PacketLossStatus, PingResult
 from network_diagnostic.diagnostics.interfaces.models import (
-    InterfaceStatisticsReport, LocalIpConfiguration, NetworkInterface,
+    InterfaceAddresses, InterfaceStatistics, InterfaceStatisticsReport, LocalAddress,
+    LocalIpConfiguration, NetworkInterface, TrafficCounters,
 )
 from network_diagnostic.diagnostics.routing.models import RoutingSnapshot
 from network_diagnostic.diagnostics.sockets.models import ListeningSocket
-from network_diagnostic.diagnostics.system.models import SystemInfo
+from network_diagnostic.diagnostics.system.models import SystemInfo, SystemInfoIssue
 from network_diagnostic.snapshot.section_validation import (
     MAX_SAFE_INTEGER, validate_dns_addresses_value, validate_dns_configuration_value,
     validate_dns_latency_value, validate_dns_query_value, validate_interface_statistics_value,
@@ -350,3 +353,105 @@ class DiagnosticSnapshot:
                 if result.target in targets:
                     raise ValueError("snapshot target groups must not contain duplicate targets")
                 targets.append(result.target)
+
+
+# Bound the whole graph, including legacy metadata omitted from JSON export.
+# Count repeated references as separate visits so aliasing cannot amplify work.
+_MAX_DEPTH = 16
+_MAX_NODES = 250_000
+_MAX_TEXT_CHARACTERS = 16 * 1024 * 1024
+
+
+def _snapshot_model_fields() -> dict:
+    by_type = {}
+    for model in (
+        DiagnosticSnapshot, CollectionResult, CollectionIssue, SystemInfo, SystemInfoIssue,
+        AddressFamilyResult, DnsAddressResult, DnsConfiguration, DnsLatencyResult,
+        DnsQueryResult, LatencyAnalysis, LinkDnsServers, PingResult,
+        InterfaceAddresses, InterfaceStatistics, InterfaceStatisticsReport,
+        LocalAddress, LocalIpConfiguration, NetworkInterface, TrafficCounters,
+        RoutingSnapshot, ListeningSocket,
+    ):
+        names = set()
+        for field in fields(model):
+            names.add(field.name)
+        by_type[id(model)] = names
+    return by_type
+
+
+_MODEL_FIELDS = _snapshot_model_fields()
+_ATOMIC_TYPE_IDS = {id(type(None)), id(bool), id(float), id(CollectionStatus), id(ExecutionStatus), id(PacketLossStatus)}
+
+
+def _copy_snapshot_for_analysis(snapshot: DiagnosticSnapshot) -> DiagnosticSnapshot:
+    """Copy exact model types and built-in containers without invoking copy hooks."""
+    if type(snapshot) is not DiagnosticSnapshot:
+        raise ValueError("snapshot must be a DiagnosticSnapshot")
+
+    remaining_nodes = _MAX_NODES
+    remaining_text = _MAX_TEXT_CHARACTERS
+
+    def copy_value(value, depth):
+        nonlocal remaining_nodes, remaining_text
+        remaining_nodes -= 1
+        if remaining_nodes < 0 or depth > _MAX_DEPTH:
+            raise ValueError("snapshot exceeds analysis structure limits")
+
+        kind = type(value)
+        if id(kind) in _ATOMIC_TYPE_IDS:
+            return value
+        if kind is datetime:
+            _validate_utc(value)
+            return value
+        if kind is int:
+            if value.bit_length() > 64:
+                raise ValueError("snapshot integer exceeds analysis size limit")
+            return value
+        if kind is str:
+            remaining_text -= len(value)
+            if remaining_text < 0:
+                raise ValueError("snapshot exceeds analysis text limit")
+            return value
+        if kind is list or kind is tuple:
+            if len(value) > remaining_nodes:
+                raise ValueError("snapshot exceeds analysis structure limits")
+            items = []
+            for item in value:
+                items.append(copy_value(item, depth + 1))
+            if kind is tuple:
+                return tuple(items)
+            return items
+        if kind is dict:
+            if len(value) > remaining_nodes // 2:
+                raise ValueError("snapshot exceeds analysis structure limits")
+            result = {}
+            for key, item in value.items():
+                if type(key) is not str:
+                    raise ValueError("snapshot mapping keys must be strings")
+                result[copy_value(key, depth + 1)] = copy_value(item, depth + 1)
+            return result
+        names = _MODEL_FIELDS.get(id(kind))
+        if names is None:
+            raise ValueError("snapshot contains an unsupported field type")
+
+        state = vars(value)
+        if len(state) != len(names):
+            raise ValueError("snapshot model has unexpected or missing fields")
+        result = object.__new__(kind)
+        for name, item in state.items():
+            if type(name) is not str or name not in names:
+                raise ValueError("snapshot model has unexpected fields")
+            if kind is CollectionResult and name == "target" and item is not None and type(item) is not str:
+                raise ValueError("collection target must be text or None")
+            object.__setattr__(result, name, copy_value(item, depth + 1))
+        if kind is LatencyAnalysis:
+            if type(result.latency_ms) not in (int, float) or not math.isfinite(result.latency_ms) or result.latency_ms < 0:
+                raise ValueError("legacy latency must be a finite non-negative number")
+            if type(result.status) is not str:
+                raise ValueError("legacy latency status must be text")
+        return result
+
+    try:
+        return copy_value(snapshot, 0)
+    except RuntimeError as error:
+        raise ValueError("snapshot structure changed during capture") from error

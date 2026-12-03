@@ -104,14 +104,22 @@ def make_snapshot(**changes):
 # Context creation and validation
 
 
-def test_build_analysis_context_refers_to_the_validated_snapshot_without_copying():
+def test_context_owns_a_detached_validated_snapshot():
     snapshot = make_snapshot()
 
     context = build_analysis_context(snapshot)
 
     assert type(context) is AnalysisContext
-    assert context.snapshot is snapshot
-    assert context.snapshot.routing is snapshot.routing
+    view = context.snapshot
+    assert view == snapshot
+    assert view is not snapshot
+    assert view.routing is not snapshot.routing
+    assert view.routing.value.routes is not snapshot.routing.value.routes
+
+    snapshot.routing.value.routes.clear()
+    view.routing.value.routes.append("another route")
+    assert context.snapshot.routing.value.routes != view.routing.value.routes
+    assert context.snapshot.routing.value.routes != snapshot.routing.value.routes
 
 
 def test_partial_and_failed_sections_are_a_valid_context():
@@ -174,6 +182,50 @@ def test_direct_construction_validates_and_the_context_is_frozen():
     context = AnalysisContext(snapshot=make_snapshot())
     with pytest.raises(dataclasses.FrozenInstanceError):
         context.snapshot = make_snapshot()
+
+
+@pytest.mark.parametrize(("field", "value", "error"), [
+    ("routes", ["route"] * 250_001, "structure limits"),
+    ("routes", ["x" * (1024 * 1024)] * 17, "text limit"),
+    ("routes", 1 << 64, "integer exceeds"),
+    ("errors", {0: "unexpected"}, "mapping keys"),
+])
+def test_capture_rejects_resource_excess_and_invalid_shapes(field, value, error):
+    snapshot = make_snapshot()
+    setattr(snapshot.routing.value, field, value)
+
+    with pytest.raises(ValueError) as caught:
+        build_analysis_context(snapshot)
+
+    assert error in str(caught.value)
+
+
+def test_capture_rejects_cycles_before_model_validation():
+    snapshot = make_snapshot()
+    routes = snapshot.routing.value.routes
+    routes.append(routes)
+
+    with pytest.raises(ValueError) as caught:
+        build_analysis_context(snapshot)
+
+    assert "structure limits" in str(caught.value)
+
+
+def test_capture_rejects_untrusted_model_subclasses_without_running_hooks():
+    class UnexpectedResult(CollectionResult):
+        def validate(self):
+            pytest.fail("untrusted validation hook was called")
+
+        def __deepcopy__(self, _memo):
+            pytest.fail("untrusted copy hook was called")
+
+    snapshot = make_snapshot()
+    snapshot.routing = object.__new__(UnexpectedResult)
+
+    with pytest.raises(ValueError) as caught:
+        build_analysis_context(snapshot)
+
+    assert "unsupported field type" in str(caught.value)
 
 
 # Availability of issue codes and results
@@ -354,8 +406,10 @@ def test_ping_result_is_found_by_target_and_missing_targets_are_none():
     internet = build_result("ping.internet", S.UNAVAILABLE, issues=(("command_not_found", None),), target="internet")
     context = build_analysis_context(make_snapshot(pings=(internet, gateway)))
 
-    assert ping_result(context, "gateway") is gateway
-    assert ping_result(context, "internet") is internet
+    assert ping_result(context, "gateway") == gateway
+    assert ping_result(context, "gateway") is not gateway
+    assert ping_result(context, "internet") == internet
+    assert ping_result(context, "internet") is not internet
     assert ping_result(context, "localhost") is None
     assert result_availability(ping_result(context, "localhost")) is A.NOT_PRESENT
 
@@ -365,8 +419,10 @@ def test_address_lookups_are_kept_per_hostname():
     second = completed_addresses("example.org", [], ["2001:db8::80"])
     context = build_analysis_context(make_snapshot(dns_addresses=(first, second)))
 
-    assert address_lookup_result(context, "example.com") is first
-    assert address_lookup_result(context, "example.org") is second
+    assert address_lookup_result(context, "example.com") == first
+    assert address_lookup_result(context, "example.com") is not first
+    assert address_lookup_result(context, "example.org") == second
+    assert address_lookup_result(context, "example.org") is not second
     assert address_lookup_result(context, "example.net") is None
 
 

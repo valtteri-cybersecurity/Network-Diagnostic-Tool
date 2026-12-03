@@ -1,0 +1,6 @@
+[
+  {"ifindex": 1, "ifname": "lo", "flags": ["LOOPBACK", "UP", "LOWER_UP"], "operstate": "UNKNOWN"},
+  {"ifindex": 7, "ifname": "veth0", "flags": ["UP"], "operstate": "LOWERLAYERDOWN"},
+  {"ifindex": 8, "ifname": "br0", "flags": ["BROADCAST"], "operstate": "DOWN"},
+  {"ifindex": 4, "ifname": "veth1", "flags": ["UP", "LOWER_UP"], "operstate": "UP"}
+]

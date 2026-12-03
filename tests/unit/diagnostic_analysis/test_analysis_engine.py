@@ -428,14 +428,13 @@ def test_execute_rules_requires_an_analysis_context(context):
     assert str(caught.value) == "context must be an AnalysisContext"
 
 
-def test_snapshot_changed_into_an_invalid_state_after_the_context_is_rejected():
+def test_editing_a_detached_view_cannot_invalidate_the_context():
     context = make_context()
-    context.snapshot.duration_seconds = -1.0
+    expected = execute_rules(context, ALL_RULES)
+    view = context.snapshot
+    view.duration_seconds = -1.0
 
-    with pytest.raises(ValueError) as caught:
-        execute_rules(context, ALL_RULES)
-
-    assert str(caught.value) == "duration must be a finite non-negative number"
+    assert execute_rules(context, ALL_RULES) == expected
 
 
 def returns_list(context):
@@ -631,10 +630,52 @@ def mutates_snapshot(context):
 
 
 def test_rule_that_modifies_the_snapshot_is_rejected():
+    context = make_context()
+    before = context.snapshot
+    later = Mock()
+    rules = (RuleDefinition("test.mutating", mutates_snapshot), RuleDefinition("test.later", later))
+
     with pytest.raises(ValueError) as caught:
-        execute_rules(make_context(), (RuleDefinition("test.mutating", mutates_snapshot),))
+        execute_rules(context, rules)
 
     assert str(caught.value) == "rule test.mutating modified the snapshot"
+    assert context.snapshot == before
+    later.assert_not_called()
+
+
+def test_rule_exception_preserves_the_original_failure_and_snapshot():
+    context = make_context()
+    before = context.snapshot
+    failure = RuntimeError("rule failed")
+
+    def change_then_raise(working):
+        working.snapshot.pings[0].value.packet_loss_percent = 0.0
+        raise failure
+
+    with pytest.raises(RuntimeError) as caught:
+        execute_rules(context, (RuleDefinition("test.raising", change_then_raise),))
+
+    assert caught.value is failure
+    assert context.snapshot == before
+
+
+def test_later_rule_cannot_change_its_input_by_editing_an_earlier_rules_snapshot():
+    saved = []
+    context = make_context()
+    before = context.snapshot
+
+    def retain(working):
+        saved.append(working.snapshot)
+        return RuleResult(evaluations=(RuleEvaluation("test.retain", E.NOT_MATCHED),))
+
+    def edit_retained_snapshot(working):
+        saved[0].pings[0].value.packet_loss_percent = -1
+        assert working.snapshot == before
+        return RuleResult(evaluations=(RuleEvaluation("test.edit", E.NOT_MATCHED),))
+
+    rules = (RuleDefinition("test.retain", retain), RuleDefinition("test.edit", edit_retained_snapshot))
+    assert execute_rules(context, rules).rule_ids == ("test.retain", "test.edit")
+    assert context.snapshot == before
 
 
 # --- Snapshot evidence ---------------------------------------------------------------

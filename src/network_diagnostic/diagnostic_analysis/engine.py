@@ -18,13 +18,13 @@ invalid definition or result raises ValueError and an exception raised by a
 rule propagates unchanged, so a programming error never becomes a result.
 """
 
-import copy
 from dataclasses import dataclass
 from typing import Callable
 
-from network_diagnostic.diagnostic_analysis.context import AnalysisContext
+from network_diagnostic.diagnostic_analysis.context import AnalysisContext, _owned_context
 from network_diagnostic.diagnostic_analysis.evidence import snapshot_evidence
 from network_diagnostic.diagnostic_analysis.models import RuleResult, check_identifier
+from network_diagnostic.snapshot.models import _copy_snapshot_for_analysis
 
 
 @dataclass(frozen=True)
@@ -96,23 +96,24 @@ def execute_rules(context: AnalysisContext, rules: tuple) -> RuleExecutionResult
     The engine runs no commands, reads no files and uses no network, time,
     randomness or threads.
     """
-    if type(context) is not AnalysisContext:
-        raise ValueError("context must be an AnalysisContext")
+    baseline = _owned_context(context)
     _check_definitions(rules)
-    snapshot = context.snapshot
-    # The caller may have changed the snapshot after the context was built.
-    snapshot.validate()
-    # A detached copy to detect a rule that modifies the snapshot.
-    original = copy.deepcopy(snapshot)
-    known_evidence = set(snapshot_evidence(context))
+    snapshot = baseline.snapshot
+    known_evidence = set(snapshot_evidence(baseline))
 
     rule_ids = []
     evaluations = []
     findings = []
     finding_ids = set()
     for rule in rules:
-        result = rule.evaluate(context)
-        if snapshot != original:
+        working_context = AnalysisContext._for_rule(snapshot)
+        result = rule.evaluate(working_context)
+        try:
+            after = _copy_snapshot_for_analysis(working_context.snapshot)
+            after.validate()
+        except ValueError as error:
+            raise ValueError(f"rule {rule.rule_id} modified the snapshot") from error
+        if after != snapshot:
             raise ValueError(f"rule {rule.rule_id} modified the snapshot")
         _check_rule_result(rule, result, known_evidence, finding_ids)
         rule_ids.append(rule.rule_id)

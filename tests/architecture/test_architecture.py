@@ -46,6 +46,7 @@ DIAGNOSTICS = "network_diagnostic.diagnostics"
 SNAPSHOT = "network_diagnostic.snapshot"
 ANALYSIS = "network_diagnostic.diagnostic_analysis"
 ANALYSIS_RULES = f"{ANALYSIS}.rules"
+CORRELATION = f"{ANALYSIS}.correlation"
 REPORT_BUILDER = f"{ANALYSIS}.report_builder"
 
 
@@ -212,6 +213,7 @@ def test_package_contains_expected_modules():
         f"{SNAPSHOT}.section_validation", SERIALIZATION, f"{SNAPSHOT}.status",
         ANALYSIS, f"{ANALYSIS}.context", f"{ANALYSIS}.engine", f"{ANALYSIS}.evidence", f"{ANALYSIS}.models",
         REPORT_BUILDER, ANALYSIS_RULES, f"{ANALYSIS_RULES}.dns", f"{ANALYSIS_RULES}.icmp",
+        CORRELATION, f"{ANALYSIS}.route_observations", f"{ANALYSIS_RULES}.interface_ip", f"{ANALYSIS_RULES}.routing",
         f"{ANALYSIS_RULES}.sockets", f"{ANALYSIS_RULES}.statistics", f"{ANALYSIS_RULES}.system",
     }
     for domain, kinds in DOMAIN_FILES.items():
@@ -344,7 +346,10 @@ def test_engine_rejects_invalid_input_without_commands_output_or_ui_modules(
 
 # Every parser imports only pure standard modules, the shared helpers and its own models.
 PARSER_IMPORTS = {
-    "icmp": {f"{COMMON}.exceptions", f"{COMMON}.models", f"{COMMON}.parsing", domain_module("icmp", "models")},
+    "icmp": {
+        f"{COMMON}.exceptions", f"{COMMON}.models", f"{COMMON}.parsing", f"{COMMON}.validation",
+        domain_module("icmp", "models"),
+    },
     "dns": {
         "ipaddress", "typing", f"{COMMON}.exceptions", f"{COMMON}.models", f"{COMMON}.parsing",
         f"{COMMON}.validation", domain_module("dns", "models"),
@@ -573,6 +578,16 @@ def kind_of(module):
     return module.rsplit(".", 1)[-1]
 
 
+def test_correlation_depends_only_on_validated_analysis_inputs():
+    assert imported_modules(CORRELATION) <= {
+        "ipaddress", f"{COMMON}.exceptions", f"{COMMON}.validation",
+        f"{ANALYSIS}.context", f"{ANALYSIS}.engine", f"{ANALYSIS}.models", f"{SNAPSHOT}.status",
+    }
+    for module in engine_module_names():
+        if module != REPORT_BUILDER:
+            assert CORRELATION not in package_imports(module)
+
+
 @pytest.mark.parametrize("name", engine_module_names())
 def test_package_dependency_directions(name):
     """infrastructure and common -> nothing above them; diagnostics -> no snapshot; pure files -> no collection."""
@@ -596,7 +611,7 @@ def test_package_dependency_directions(name):
             assert is_analysis_input_module(module), f"{name} imports {module}"
     # Phase 15.4: the rules sit above the analysis core; the core never imports them.
     # Phase 15.5: only the report builder selects the production ruleset.
-    # Phase 16.4-16.7: the rule modules are independent of each other.
+    # The rule modules are independent of each other.
     if name.startswith(ANALYSIS_RULES + "."):
         for module in imported:
             assert not module.startswith(ANALYSIS_RULES), f"{name} imports {module}"
@@ -761,13 +776,15 @@ MODEL_IMPORTS = {
 }
 
 
-# ipaddress (phase 16.7) parses addresses without any I/O; the project rules require it over own parsers.
+# ipaddress parses addresses without any I/O; the project rules require it over own parsers.
 ANALYSIS_STANDARD_MODULES = {"copy", "dataclasses", "enum", "ipaddress", "math", "typing", "uuid"}
 
 
 @pytest.mark.parametrize("name", [
     f"{ANALYSIS}.context", f"{ANALYSIS}.engine", f"{ANALYSIS}.evidence", f"{ANALYSIS}.models",
+    CORRELATION, f"{ANALYSIS}.route_observations",
     REPORT_BUILDER, ANALYSIS_RULES, f"{ANALYSIS_RULES}.dns", f"{ANALYSIS_RULES}.icmp",
+    f"{ANALYSIS_RULES}.interface_ip", f"{ANALYSIS_RULES}.routing",
     f"{ANALYSIS_RULES}.sockets", f"{ANALYSIS_RULES}.statistics", f"{ANALYSIS_RULES}.system",
 ])
 def test_analysis_modules_are_side_effect_free_inference(name):
@@ -829,6 +846,43 @@ def test_analysis_interface_works_without_ui_service_collectors_or_command_execu
         assert type(report) is sys.modules[f"{ANALYSIS}.models"].AnalysisReport
         assert report.snapshot_id == snapshot.snapshot_id
         assert report.findings == ()
+
+        interfaces = importlib.import_module(domain_module("interfaces", "models"))
+        status = modules[f"{SNAPSHOT}.status"]
+        snapshot.local_addresses = modules[f"{SNAPSHOT}.models"].CollectionResult(
+            operation_id="local_addresses", source=status.COLLECTION_SOURCES["local_addresses"], target=None,
+            status=status.CollectionStatus.COMPLETED, started_at=started, finished_at=started, duration_seconds=0.0,
+            value=interfaces.LocalIpConfiguration(interfaces=[
+                interfaces.InterfaceAddresses(2, "veth0", [interfaces.LocalAddress(6, "fe80::1", 64, "link")]),
+            ]),
+        )
+        report = report_builder.analyze_snapshot(snapshot)
+        finding, = report.findings
+        assert finding.finding_id == "IP_002.2"
+
+        routing = importlib.import_module(domain_module("routing", "models"))
+        snapshot.routing = modules[f"{SNAPSHOT}.models"].CollectionResult(
+            operation_id="routing", source=status.COLLECTION_SOURCES["routing"], target=None,
+            status=status.CollectionStatus.COMPLETED, started_at=started, finished_at=started, duration_seconds=0.0,
+            value=routing.RoutingSnapshot(interface="veth0", routes=["default dev veth0"]),
+        )
+        report = report_builder.analyze_snapshot(snapshot)
+        address_finding, route_finding = report.findings
+        assert address_finding.finding_id == "IP_002.2"
+        assert route_finding.finding_id == "ROUTE_001.ipv4"
+
+        snapshot.interface_statistics = modules[f"{SNAPSHOT}.models"].CollectionResult(
+            operation_id="interface_statistics", source=status.COLLECTION_SOURCES["interface_statistics"], target=None,
+            status=status.CollectionStatus.COMPLETED, started_at=started, finished_at=started, duration_seconds=0.0,
+            value=interfaces.InterfaceStatisticsReport(interfaces=[
+                interfaces.InterfaceStatistics(2, "veth0", operational_state="DOWN",
+                                               administrative_up=True, lower_up=False),
+            ]),
+        )
+        report = report_builder.analyze_snapshot(snapshot)
+        conclusion, = report.conclusions
+        assert conclusion.conclusion_id == "CORR_001.ipv4"
+        assert conclusion.supporting_findings == ("ROUTE_001.ipv4", "IFACE_001.2")
         for name in blocked:
             assert sys.modules[name] is None
 

@@ -23,7 +23,8 @@ SSID) and resolver search domains are not turned into evidence.
 from network_diagnostic.common.exceptions import ValidationError
 from network_diagnostic.common.validation import validate_interface_name
 from network_diagnostic.diagnostic_analysis.context import has_default_route, is_field_usable, is_usable
-from network_diagnostic.diagnostic_analysis.models import MAX_TARGET_LENGTH, Evidence
+from network_diagnostic.diagnostic_analysis.models import MAX_TARGET_LENGTH, MAX_TEXT_LENGTH, Evidence
+from network_diagnostic.diagnostic_analysis.route_observations import ipv4_default_routes
 from network_diagnostic.diagnostics.system.models import SystemInfo
 
 ADDRESS_LOOKUP_OPERATION = "dns.addresses"
@@ -150,7 +151,7 @@ def routing_evidence(result) -> tuple:
     if not is_usable(result):
         return tuple(items)
     value = result.value
-    if is_field_usable(result, "routes"):
+    if is_field_usable(result, "routes") and value.routes is not None:
         items.append(Evidence("routing", "route_count", len(value.routes), ROUTING_TARGET))
     default_route = has_default_route(result)
     if default_route is not None:
@@ -164,6 +165,40 @@ def routing_evidence(result) -> tuple:
     return tuple(items)
 
 
+def default_route_evidence(route) -> tuple:
+    """Fields from one recognized default-route row; the line number is one-based."""
+    target = ROUTING_TARGET + ".default." + str(route.line_number)
+    return (
+        Evidence("routing", "route_type", route.route_type, target),
+        Evidence("routing", "interface", route.interface, target),
+        Evidence("routing", "gateway", route.gateway, target),
+        Evidence("routing", "gateway_family", route.gateway_family, target),
+        Evidence("routing", "metric", route.metric, target),
+        Evidence("routing", "onlink", route.onlink, target),
+        Evidence("routing", "linkdown", route.linkdown, target),
+        Evidence("routing", "dead", route.dead, target),
+    )
+
+
+def default_route_counts_evidence(routes) -> tuple:
+    """The number of recognized routes and whether the count is complete."""
+    return (
+        Evidence("routing", "recognized_unicast_default_count", len(routes.unicast), ROUTING_TARGET),
+        Evidence("routing", "recognized_special_default_count", len(routes.special), ROUTING_TARGET),
+        Evidence("routing", "default_route_inventory_complete", routes.complete, ROUTING_TARGET),
+    )
+
+
+def ipv4_default_routes_evidence(result) -> tuple:
+    routes = ipv4_default_routes(result)
+    if routes is None:
+        return ()
+    items = list(default_route_counts_evidence(routes))
+    for route in routes.unicast + routes.special:
+        items.extend(default_route_evidence(route))
+    return tuple(items)
+
+
 def _is_interface_name(value) -> bool:
     if value is None:
         return False
@@ -174,12 +209,24 @@ def _is_interface_name(value) -> bool:
     return True
 
 
+def _bounded_text(value):
+    """The text, or None when it is longer than evidence can hold.
+
+    Snapshot validation does not bound every reported text; an overlong value
+    is recorded as missing instead of failing the whole analysis.
+    """
+    if type(value) is str and len(value) > MAX_TEXT_LENGTH:
+        return None
+    return value
+
+
 def interfaces_evidence(result) -> tuple:
     """Device type and state that NetworkManager reports, per device.
 
     The state is NetworkManager's view, not the kernel link state. Devices
     without a valid interface name cannot be targeted and are only counted.
     An unavailable result (for example no nmcli) is not an interface failure.
+    A type or state longer than MAX_TEXT_LENGTH is missing (None) evidence.
     """
     items = _start(result)
     if not is_usable(result):
@@ -189,16 +236,25 @@ def interfaces_evidence(result) -> tuple:
         if not _is_interface_name(device.device):
             unnamed_count += 1
             continue
-        items.append(Evidence("interfaces", "interface_type", device.interface_type, device.device))
-        items.append(Evidence("interfaces", "state", device.state, device.device))
+        items.append(Evidence("interfaces", "interface_type", _bounded_text(device.interface_type), device.device))
+        items.append(Evidence("interfaces", "state", _bounded_text(device.state), device.device))
     items.append(Evidence("interfaces", "device_count", len(result.value)))
     items.append(Evidence("interfaces", "unnamed_device_count", unnamed_count))
     return tuple(items)
 
 
 def socket_target(socket):
-    """The target protocol:address:port of a listening socket, or None when it cannot be built."""
+    """The target protocol:address:port of a listening socket, or None when it cannot be built.
+
+    A protocol that contains ":" has no unambiguous target and gives None.
+    """
     if socket.protocol is None or socket.local_address is None or socket.local_port is None:
+        return None
+    # The target joins protocol, address and port with ":". A protocol without ":" and
+    # a port without ":" (snapshot validation allows only digits or *) make the joined
+    # target unambiguous, so two different sockets cannot share a target, for example
+    # ("tcp:1", "::", "22") and ("tcp", "1::", "22").
+    if ":" in socket.protocol:
         return None
     target = socket.protocol + ":" + socket.local_address + ":" + socket.local_port
     if len(target) > MAX_TARGET_LENGTH:
@@ -226,9 +282,24 @@ def sockets_evidence(result) -> tuple:
         items.append(Evidence("listening_sockets", "protocol", socket.protocol, target))
         items.append(Evidence("listening_sockets", "local_address", socket.local_address, target))
         items.append(Evidence("listening_sockets", "local_port", socket.local_port, target))
-        items.append(Evidence("listening_sockets", "state", socket.state, target))
+        items.append(Evidence("listening_sockets", "state", _bounded_text(socket.state), target))
     items.append(Evidence("listening_sockets", "socket_count", len(result.value)))
     items.append(Evidence("listening_sockets", "untargeted_socket_count", untargeted_count))
+    return tuple(items)
+
+
+def local_address_evidence(interface_name, address) -> tuple:
+    """One address with its scope in the field name and its reported flags."""
+    family = "ipv4"
+    if address.family == 6:
+        family = "ipv6"
+    field = family + ".address"
+    if address.scope is not None:
+        field = family + "." + address.scope + "_address"
+    text = address.address + "/" + str(address.prefix_length)
+    items = [Evidence("local_addresses", field, text, interface_name)]
+    for flag in address.flags:
+        items.append(Evidence("local_addresses", family + ".address_flag." + flag, text, interface_name))
     return tuple(items)
 
 
@@ -236,8 +307,8 @@ def local_addresses_evidence(result) -> tuple:
     """Addresses of every interface, per interface and address family.
 
     Address evidence is "<ipv4|ipv6>.<scope>_address" (or ".address" without
-    a reported scope) with the value "address/prefix". A missing IPv6 address
-    is not a fault, and a local address does not prove external routing.
+    a reported scope) with the value "address/prefix". Reported flags use
+    "<ipv4|ipv6>.address_flag.<flag>" with that same address/prefix value.
     """
     items = _start(result)
     if not is_usable(result):
@@ -247,23 +318,35 @@ def local_addresses_evidence(result) -> tuple:
         ipv4_count = 0
         ipv6_count = 0
         for address in interface.addresses:
-            family_name = "ipv4"
             if address.family == 6:
-                family_name = "ipv6"
                 ipv6_count += 1
             else:
                 ipv4_count += 1
-            field = family_name + ".address"
-            if address.scope is not None:
-                field = family_name + "." + address.scope + "_address"
-            text = address.address + "/" + str(address.prefix_length)
-            items.append(Evidence("local_addresses", field, text, name))
+            items.extend(local_address_evidence(name, address))
         items.append(Evidence("local_addresses", "ipv4.address_count", ipv4_count, name))
         items.append(Evidence("local_addresses", "ipv6.address_count", ipv6_count, name))
         items.append(Evidence("local_addresses", "rejected_address_count", interface.rejected_address_count, name))
-    items.append(Evidence("local_addresses", "interface_count", len(result.value.interfaces)))
-    items.append(Evidence("local_addresses", "rejected_interface_count", result.value.rejected_interface_count))
+    items.extend(local_interface_inventory_evidence(result))
     return tuple(items)
+
+
+def local_interface_inventory_evidence(result) -> tuple:
+    return (
+        Evidence("local_addresses", "interface_count", len(result.value.interfaces)),
+        Evidence("local_addresses", "rejected_interface_count", result.value.rejected_interface_count),
+    )
+
+
+def local_interface_presence_evidence(result, interface_name):
+    """Whether an independently collected address inventory lists the interface."""
+    if not is_usable(result):
+        return None
+    for interface in result.value.interfaces:
+        if interface.interface_name == interface_name:
+            return Evidence("local_addresses", "interface_present", True, interface_name)
+    if is_field_usable(result, "interfaces"):
+        return Evidence("local_addresses", "interface_present", False, interface_name)
+    return None
 
 
 def _server_list_evidence(items, prefix, servers, target) -> None:
@@ -313,6 +396,16 @@ def _counter_evidence(items, direction, counters, name) -> None:
     items.append(Evidence("interface_statistics", direction + ".dropped", counters.dropped, name, "packets"))
 
 
+def interface_state_evidence(interface) -> tuple:
+    """Administrative flag, lower-layer flag and operational state of one interface."""
+    name = interface.interface_name
+    return (
+        Evidence("interface_statistics", "administrative_up", interface.administrative_up, name),
+        Evidence("interface_statistics", "lower_up", interface.lower_up, name),
+        Evidence("interface_statistics", "operational_state", interface.operational_state, name),
+    )
+
+
 def interface_statistics_evidence(result) -> tuple:
     """Kernel link state and traffic counters of every interface.
 
@@ -325,9 +418,7 @@ def interface_statistics_evidence(result) -> tuple:
         return tuple(items)
     for interface in result.value.interfaces:
         name = interface.interface_name
-        items.append(Evidence("interface_statistics", "administrative_up", interface.administrative_up, name))
-        items.append(Evidence("interface_statistics", "lower_up", interface.lower_up, name))
-        items.append(Evidence("interface_statistics", "operational_state", interface.operational_state, name))
+        items.extend(interface_state_evidence(interface))
         items.append(Evidence("interface_statistics", "mtu", interface.mtu, name, "bytes"))
         items.append(Evidence("interface_statistics", "statistics_source", interface.statistics_source, name))
         _counter_evidence(items, "rx", interface.rx, name)
@@ -390,10 +481,15 @@ def snapshot_evidence(context) -> tuple:
     items = []
     _extend(items, snapshot_budget_evidence(snapshot))
     _extend(items, routing_evidence(snapshot.routing))
+    _extend(items, ipv4_default_routes_evidence(snapshot.routing))
     _extend(items, interfaces_evidence(snapshot.interfaces))
     _extend(items, sockets_evidence(snapshot.listening_sockets))
     if snapshot.local_addresses is not None:
         _extend(items, local_addresses_evidence(snapshot.local_addresses))
+        if is_field_usable(snapshot.routing, "interface") and snapshot.routing.value.interface is not None:
+            presence = local_interface_presence_evidence(snapshot.local_addresses, snapshot.routing.value.interface)
+            if presence is not None:
+                items.append(presence)
     if snapshot.dns_configuration is not None:
         _extend(items, dns_configuration_evidence(snapshot.dns_configuration))
     if snapshot.interface_statistics is not None:
