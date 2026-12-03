@@ -240,12 +240,13 @@ def test_run_dns_latency_test_propagates_command_error(subprocess_run):
 
 
 def test_lookup_ip_addresses_checks_default_hostnames_in_order(monkeypatch):
+    monkeypatch.setattr("network_diagnostic.common.deadline.monotonic", Mock(return_value=10.0))
     hostnames = ["google.com", "wikipedia.com", "example.com", "yle.fi"]
     reports = []
     expected_calls = []
     for name in hostnames:
         reports.append(DnsAddressResult(hostname=name, execution_status=ExecutionStatus.COMPLETED))
-        expected_calls.append(call(name))
+        expected_calls.append(call(name, deadline=90.0))
     check = Mock(side_effect=reports)
     monkeypatch.setattr(dns_collector, "lookup_addresses", check)
 
@@ -255,7 +256,7 @@ def test_lookup_ip_addresses_checks_default_hostnames_in_order(monkeypatch):
     assert check.call_args_list == expected_calls
 
 
-def completed_address_result(name):
+def completed_address_result(name, *, deadline):
     return DnsAddressResult(name, ExecutionStatus.COMPLETED)
 
 
@@ -771,3 +772,35 @@ def test_service_functions_take_the_deadline_as_a_keyword_only_argument():
         parameter = inspect.signature(function).parameters["deadline"]
         assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
         assert parameter.default is None
+
+
+@pytest.mark.parametrize("options, hosts", [
+    ({}, ["example.org"] * 5), ({"time_budget": True}, ["example.org"]),
+    ({"time_budget": 0}, ["example.org"]), ({"time_budget": 601}, ["example.org"]),
+    ({"time_budget": float("inf")}, ["example.org"]), ({"time_budget": None}, []),
+])
+def test_lookup_rejects_excess_targets_and_invalid_budgets(options, hosts, subprocess_run):
+    with pytest.raises(ValidationError):
+        diagnostic_service.lookup_ip_addresses(hosts, **options)
+    subprocess_run.assert_not_called()
+
+
+def test_lookup_budget_keeps_completed_family_and_skips_remaining_commands(monkeypatch, subprocess_run):
+    clock = Mock(return_value=100.0)
+    monkeypatch.setattr("network_diagnostic.common.deadline.monotonic", clock)
+    monkeypatch.setattr("network_diagnostic.infrastructure.command_runner.time.monotonic", clock)
+
+    def complete_first_family(arguments, **options):
+        assert arguments == ["getent", "ahostsv4", "first.example"]
+        assert options["timeout"] == 2.0
+        clock.return_value = 103.0
+        return completed("192.0.2.1 STREAM first.example\n")
+
+    subprocess_run.side_effect = complete_first_family
+    first, second = diagnostic_service.lookup_ip_addresses(["first.example", "second.example"], time_budget=2)
+    assert first.ipv4_addresses == ["192.0.2.1"]
+    assert first.ipv4.execution_status is ExecutionStatus.COMPLETED
+    for family in (first.ipv6, second.ipv4, second.ipv6):
+        assert family.execution_status is ExecutionStatus.SKIPPED
+        assert family.error_code == "time_budget_exhausted"
+    subprocess_run.assert_called_once()

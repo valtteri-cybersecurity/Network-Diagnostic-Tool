@@ -10,6 +10,10 @@ class ValidationError(DiagnosticError):
     """Raised when an input is rejected before any command is executed."""
 
 
+class CollectionCancelledError(DiagnosticError):
+    """The caller cancelled between collection operations."""
+
+
 class ParsingError(DiagnosticError):
     """Raised when command output is malformed, contradictory or implausible."""
 

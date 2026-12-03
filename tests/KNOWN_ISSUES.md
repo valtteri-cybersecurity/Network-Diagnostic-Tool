@@ -1,9 +1,8 @@
 # Tuotantokoodin tunnetut ongelmat
 
-Alla nimetyt testit tarkistavat vielä avoimien ongelmien nykyisen käyttäytymisen
-täsmällisesti. Niiden läpäiseminen ei tarkoita, että käyttäytyminen olisi oikea
-tavoite. Virheiden korjaus tulee tehdä erillään rakenteellisesta refaktoroinnista
-ja päivittää silloin myös niitä kuvaavat testit.
+Tiedosto kokoaa jäljellä olevat rajaukset ja historialliset korjausmerkinnät.
+Korjausmerkintöjen testit kuvaavat korjattua käyttäytymistä. Avoimen ongelman
+tilaa muutetaan vasta, kun korjaus on todennettu.
 
 Prioriteetit: P2 = normaalikäytön virheellinen tai puutteellinen raportointi,
 P3 = virheellisen tai poikkeavan syötteen validointipuute. Ei havaittuja P0/P1-ongelmia.
@@ -256,21 +255,27 @@ Vaiheen 11 rajaukset (Service Layer):
 
 Vaiheen 13.2 rajaukset (CI):
 
-- CI ajaa vain mockatut testit Ubuntu 24.04:llä. Todellista verkkoa, muita jakeluita, Dockeria
-  tai päätteen esitystä ei testata.
+- CI ajaa testit Ubuntu 24.04:llä ilman verkkodiagnostiikkaa oikeaan verkkoon.
+  Kaksi Command Runnerin testiä käyttää oikean järjestelmän komentoresoluutiota.
+  Vaiheesta 16.10.6 alkaen niiden ohitus, puuttuminen tai epäonnistuminen estää
+  laatuportin läpäisyn. Muiden jakeluiden ja Docker-imagen hyväksyntä on erillinen.
 - pip-audit tunnistaa vain julkisissa haavoittuvuustietokannoissa (PyPI/OSV) olevat
   haavoittuvuudet. Linux-järjestelmätyökaluja (`ping`, `ip`, `dig` ym.) ei auditoida.
-- pip-auditin ja CI:n pip-version kiinnitykset (`PIP_AUDIT_VERSION`, `PIP_VERSION`) päivitetään
-  käsin; Dependabot ei kata niitä.
+- Vaiheessa 16.10.6 pip, setuptools sekä kehitys- ja auditointityökalujen
+  riippuvuudet lukittiin requirements-tiedostoissa versioihin ja SHA-256-tiivisteisiin.
+  CI tarkistaa auditointiraportin kattavuuden asennettujen versioiden luetteloa vasten.
+  Versiopäivityksen yhteydessä myös hyväksyttyjen wheelien tiivisteet päivitetään.
 - Branch protection ja vaadittu status check (`CI Quality Gate`) on otettava käyttöön
   GitHubin asetuksista käsin ensimmäisen onnistuneen ajon jälkeen.
 
 Vaiheen 12 rajaukset (paketointi):
 
-- Dockerfile ei asenna pakettia. Käyttäjän kehityskontissa testit läpäisevät, kun paketti
-  asennetaan erikseen (metatiedot) ja `PYTHONPATH=/app/src`. Tämä ei ole puhdas
-  wheel-asennuksen testi. Dockerfilen päivitys kuuluu erilliseen Docker-tehtävään.
-- Paketin rakentaminen lataa setuptoolsin PyPI:stä, jos sitä ei ole saatavilla.
+- Dockerfile asentaa sovelluksen editable-asennuksena hash-lukittuun ympäristöön.
+  CI testaa wheelin erillisestä asennuksesta repositorion ulkopuolella.
+- Vaiheesta 16.10.6 alkaen CI ja Docker käyttävät ennalta asennettua lukittua
+  setuptools-versiota ja suorittavat paikallisen koonnin asetuksilla
+  `--no-index --no-build-isolation`. Oletusasetuksilla tehtävä eristetty PEP 517
+  -koonti voi hakea pyproject.tomlissa kiinnitetyn backendin pakettilähteestä.
 
 Vaiheen 10 rajaukset:
 
@@ -312,18 +317,19 @@ Vaiheen 13 rajaukset:
   syötettä; muutosta ei tehty.
 - Command Runnerin tulosteen kokorajoitus on toteutettu vaiheessa 14C.0 (ks. "Vaiheen 14C.0
   rajaukset").
-- Palvelufunktioita ei voi keskeyttää kesken komennon. Pahin kesto nykyisillä
-  aikakatkaisuilla: `lookup_ip_addresses()` 80 s (oletusnimet), `get_routing_snapshot()`
-  30 s, gateway-ping 20 s, muut 10 s. Keskeytys on suunniteltu vaiheeseen 24
-  (Workers & Application State).
+- Vaiheessa 17 `lookup_ip_addresses()` sai neljän kohteen rajan ja yhteisen,
+  oletuksena 80 sekunnin aikabudjetin. `DiagnosticJob` voi peruuttaa keräyksen
+  operaatioiden välissä. Käynnissä olevan operaation ja käynnistyneen analyysin
+  valmistumista tai aikakatkaisun siivousta odotetaan.
 - `cli/main.py`:n neljä kattamatonta haaraa (90->72, 112->95, 115->35, 138->116) ovat
   saavuttamattomia: `read_menu_choice(n)` palauttaa vain arvot 1..n, ja jokainen käsitellään.
 - Todellisen Linux-ympäristön hyväksyntätestaus puuttuu edelleen.
 
 Vaiheen 14 rajaukset (Diagnostic Snapshot ja sarjoitus):
 
-- Keräys on peräkkäinen eikä atominen: osiot kuvaavat eri ajanhetkiä. Kokonaiskeräystä ei voi
-  peruuttaa. Valinnainen kokonaisaikabudjetti toteutettiin vaiheessa 14C.3. Oletuspyynnön kumulatiivinen
+- Keräys on peräkkäinen eikä atominen: osiot kuvaavat eri ajanhetkiä. Vaiheesta 17
+  alkaen keräyksen voi peruuttaa operaatioiden välissä. Valinnainen kokonaisaikabudjetti
+  toteutettiin vaiheessa 14C.3. Oletuspyynnön kumulatiivinen
   aikakatkaisubudjetti on arviolta noin 200 s (reititys 30 s, nmcli ja ss 10 s kumpikin,
   pingit 50 s, josta gateway 20 s, getent ja dig 10 s kumpikin, osoitehaut 4 × 2 × 10 s). Arvio
   ei ole taattu kokonaiskeston yläraja.
@@ -333,24 +339,26 @@ Vaiheen 14 rajaukset (Diagnostic Snapshot ja sarjoitus):
 - Ratkaistu vaiheessa 14C.2: PARTIAL on tuettu reititykselle ja osoitehaulle (osoiteperhe
   kenttänä `ipv4`/`ipv6`).
 - `RoutingSnapshot.routes` sisältää raakoja `ip route` -rivejä. Niitä ei viedä sarjoitettuun
-  snapshotiin (D1), joten vienti ei sisällä kaikkea muistissa olevan mallin tietoa. Rakenteinen
-  reittimalli arvioidaan erillisenä tehtävänä ennen reittien käyttöä automaattisessa
-  analyysissä.
+  snapshotiin (D1), joten vienti ei sisällä kaikkea muistissa olevan mallin tietoa.
+  Nykyinen analyysi jäsentää rajatun osan talletetun IPv4-päätaulun oletusreiteistä.
+  IPv6-reitit, policy routing, muut taulut ja multipath-tulkinta jäävät rajauksen ulkopuolelle.
 - Sarjoitus ei anonymisoi: IP-osoitteet, hostnamet, liitäntä- ja yhteysnimet (SSID), gateway
   ja socketit ovat arkaluonteisia (D2). C0/C1-ohjausmerkit hylätään, mutta JSON-escapointi ei
   tee datasta turvallista HTML-, GUI-, loki- tai päätetulostukseen. Unicoden bidi-ohjausmerkkejä
   (U+202A–U+202E, U+2066–U+2069), nollaleveitä merkkejä (U+200B–U+200F, U+FEFF) ja
   rivierottimia U+2028/U+2029 ei hylätä, koska yksi vihamielinen SSID muuttaisi muuten koko
   osion virheelliseksi. Rivierottimet voivat aiheuttaa rivinvaihtoinjektion lokeissa tai
-  päätteessä, jos JSON tuotetaan asetuksella `ensure_ascii=False`. Tulevan GUI:n (vaihe 22) on
-  escapoitava tai näytettävä nämä merkit näkyvästi ennen datan renderöintiä (D3).
-- Snapshot on muuttuva ja kutsujan omistama. `validate()` tarkistaa sen uudelleen, mutta se
-  ei ole manipulaatiolta suojattu todistusaineisto.
+  päätteessä, jos JSON tuotetaan asetuksella `ensure_ascii=False`. Vaiheen 17
+  `diagnostic_display_text()` tekee ohjausmerkit näkyviksi. GUI:n on käytettävä
+  tulokselle tekstimuotoista esitystilaa (D3).
+- Snapshot on muuttuva ja kutsujan omistama. Analyysi ja vienti käyttävät
+  rajattua, validoitua kopiota. Kutsuja synkronoi kirjoitukset, jos kopion on
+  kuvattava täsmälleen yhtä syötteen tilaa. Snapshot ei todista havaintojen alkuperää.
 - Gateway-ping lukee reititystaulun uudelleen, joten se voi kuvata eri hetken kuin
   reititysosio.
 - Command Runnerin ympäristön, `PATH`-haun ja tulosteen rajaus on ratkaistu vaiheessa 14C.0
-  (ks. "Vaiheen 14C.0 rajaukset"). Kokonaiskeräyksen aikaraja on edelleen käsiteltävä ennen
-  hallittujen korjaustoimintojen käyttöönottoa (vaiheet 17–21).
+  (ks. "Vaiheen 14C.0 rajaukset"). Snapshot-keräys tukee vaiheen 14C.3
+  valinnaista yhteistä aikabudjettia. Sen ylitysrajat on kuvattu jäljempänä.
 
 Vaiheen 14C.0 rajaukset (Command Runner Security Hardening):
 
@@ -552,10 +560,10 @@ Suunnitellut käsittelyvaiheet:
 | Multipath-reitityksen laajempi tuki | 37 |
 | getent-tulosten tulkinnan epävarmuus | 16 |
 | Socket-osoitteiden luokittelu | 16 |
-| Palvelukutsujen keskeyttäminen | 24 |
+| Käynnissä olevan operaation keskeyttäminen ennen sen omaa aikakatkaisua | Myöhempi kehitys |
 | Snapshot-IssueCodet Command Runnerin uusille virheluokille | Ratkaistu 14C.2 |
 | Jakelukohtaiset luotetut hakemistot ja `/usr/local` | Siirretty (ei 14C.2:n rajauksessa; vaatisi Command Runnerin turvarajan muutoksen ja erillisen hyväksynnän) |
-| Snapshot-tekstin Unicode-ohjausmerkkien escapointi ennen renderöintiä | 22 |
+| Turvallisen tekstiesityksen kytkeminen GUI:n widgetteihin | GUI-integraatio |
 | Python 3.11-, 3.13- ja 3.14-yhteensopivuustestaus | CI (vaihe 13.2); Docker-testaus erikseen |
 
 Nykyistä diagnostiikkalogiikkaa ei ole muutettu näiden tulevien tehtävien vuoksi.

@@ -283,6 +283,12 @@ class ReprForbiddenString(str):
     def __repr__(self):
         raise AssertionError("The whole input must not be converted with repr()")
 
+    def __getitem__(self, key):
+        raise AssertionError("Untrusted string hooks must not be used")
+
+    def __len__(self):
+        raise AssertionError("Untrusted string hooks must not be used")
+
 
 def test_validation_error_message_does_not_repr_the_whole_input():
     with pytest.raises(ValidationError) as caught:

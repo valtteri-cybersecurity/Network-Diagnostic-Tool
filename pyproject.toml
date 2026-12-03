@@ -14,11 +14,18 @@ requires-python = ">=3.11"
 # Standard library only. Linux diagnostic commands are system tools, see README.md.
 dependencies = []
 
+[project.optional-dependencies]
+gui = ["PySide6-Essentials==6.12.1"]
+
 [project.scripts]
 network-diagnostic = "network_diagnostic.cli.main:run"
+netrivux = "network_diagnostic.gui.launcher:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"network_diagnostic.gui" = ["resources/*.qss", "resources/icons/*.svg"]
 
 # Test dependencies are listed only in requirements-dev.txt (also used by the Dockerfile).
 

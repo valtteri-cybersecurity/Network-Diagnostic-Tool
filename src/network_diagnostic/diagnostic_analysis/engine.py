@@ -24,7 +24,7 @@ from typing import Callable
 from network_diagnostic.diagnostic_analysis.context import AnalysisContext, _owned_context
 from network_diagnostic.diagnostic_analysis.evidence import snapshot_evidence
 from network_diagnostic.diagnostic_analysis.models import RuleResult, check_identifier
-from network_diagnostic.snapshot.models import _copy_snapshot_for_analysis
+from network_diagnostic.snapshot.models import _capture_snapshot
 
 
 @dataclass(frozen=True)
@@ -109,8 +109,7 @@ def execute_rules(context: AnalysisContext, rules: tuple) -> RuleExecutionResult
         working_context = AnalysisContext._for_rule(snapshot)
         result = rule.evaluate(working_context)
         try:
-            after = _copy_snapshot_for_analysis(working_context.snapshot)
-            after.validate()
+            after = _capture_snapshot(working_context.snapshot)
         except ValueError as error:
             raise ValueError(f"rule {rule.rule_id} modified the snapshot") from error
         if after != snapshot:

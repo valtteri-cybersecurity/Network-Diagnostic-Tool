@@ -644,3 +644,30 @@ def test_invalid_ping_family_is_rejected_after_snapshot_construction(family):
         snapshot_to_dict(snapshot, schema_version=2)
 
     assert "ping address_family" in str(caught.value)
+
+
+def test_snapshot_export_reads_the_validated_copy_after_original_changes(monkeypatch):
+    snapshot = make_snapshot()
+    validate = DiagnosticSnapshot.validate
+
+    def change_original_after_validation(captured):
+        assert captured is not snapshot
+        validate(captured)
+        snapshot.routing.value.hostname = "changed"
+        snapshot.interfaces.value.clear()
+
+    monkeypatch.setattr(DiagnosticSnapshot, "validate", change_original_after_validation)
+    exported = snapshot_to_dict(snapshot, schema_version=2)
+
+    assert exported["routing"]["value"]["hostname"] == "host"
+    assert exported["interfaces"]["value"][0]["device"] == "eth0"
+
+
+def test_snapshot_export_checks_resource_limits_before_validation(monkeypatch):
+    snapshot = make_snapshot()
+    monkeypatch.setattr("network_diagnostic.snapshot.models._MAX_NODES", 10)
+
+    with pytest.raises(ValueError) as caught:
+        snapshot_to_dict(snapshot)
+
+    assert "structure limits" in str(caught.value)

@@ -135,7 +135,111 @@ error events, which may include local errors. Distinct lost probes are counted
 from sent packets and Echo Replies. A stopped NetworkManager is collected as
 `UNAVAILABLE / dependency_unavailable`, separately from a missing `nmcli`.
 
-`AnalysisReport` is a Python object and has no serialization or JSON contract yet.
+### GUI integration contract
+
+Use `network_diagnostic.diagnostic_service` for synchronous collection and
+analysis, the public result types and enums, and the export and display helpers.
+Snapshot request errors raise `ValidationError` before collection. Expected
+operational failures remain structured section results. The legacy individual
+diagnostics retain their documented result and exception behavior.
+
+`lookup_ip_addresses(hostnames, time_budget=80)` accepts a list or tuple of up to
+four targets and validates all names before the first lookup. IPv4 and IPv6 share
+one monotonic budget across all targets. The budget must be greater than zero and
+at most 600 seconds. A family that could not start is `SKIPPED` with
+`time_budget_exhausted`; previously collected addresses remain available.
+
+Use one `DiagnosticJob` from `network_diagnostic.diagnostic_jobs` per GUI session.
+Schedule polling with the toolkit's timer. The worker never calls GUI code.
+Use explicit collection options to control network traffic. This example collects
+local interface addresses and statistics without sending ICMP or DNS probes.
+
+```python
+from network_diagnostic.diagnostic_jobs import DiagnosticJob, JobState
+from network_diagnostic.diagnostic_service import diagnostic_display_text
+
+job = DiagnosticJob()
+job.start(
+    time_budget=20,
+    ping_targets=(),
+    address_hostnames=(),
+    include_dns_query=False,
+    include_dns_latency=False,
+    include_local_addresses=True,
+    include_interface_statistics=True,
+)
+
+# In a GUI timer callback:
+status = job.poll()
+if status.state in (JobState.COMPLETED, JobState.TIMED_OUT):
+    result = job.take_result()  # transfers the snapshot at most once
+    if result is not None:
+        for finding in result.report.findings:
+            label = diagnostic_display_text(finding.title)
+            # Update a plain-text widget here. Use finding.key for row identity.
+```
+
+`COLLECTING` and `ANALYZING` report the current phase. `TIMED_OUT` means the
+shared collection budget prevented or interrupted work. Its result includes the
+partial snapshot and its analysis. Individual command timeouts also remain in
+their section statuses. `FAILED` carries a controlled `error_code`.
+A busy or closed controller rejects another start with `RuntimeError`.
+Read or discard the current result before starting again.
+
+`cancel()` and `close()` return immediately. `CANCELLING` lasts until the
+current operation or analysis finishes. Cancellation prevents the next
+collection operation at its next cancellation checkpoint and discards the eventual result.
+A local file read and an operation already past its checkpoint may finish or
+use their timeout and process cleanup. The worker publishes `CANCELLED` only after that boundary. On shutdown
+call `close()` and use `wait(timeout=0)` from the event loop until it returns
+true. A positive `wait` timeout is for callers outside the GUI event loop.
+Synchronous callers may supply a trusted, nonblocking `cancel_requested`
+predicate to `collect_diagnostic_snapshot()`. When it reports cancellation,
+the call raises `CollectionCancelledError` without publishing a snapshot.
+
+Call `snapshot_to_dict(result.snapshot, schema_version=2)` and
+`report_to_dict(result.report)` from the service when exporting. Run large exports
+off the GUI thread. Both exporters return fresh JSON-compatible containers.
+Snapshot schemas 1 and
+2 retain their existing fields. Export takes a bounded snapshot copy before
+validation and projection. Snapshot capture allows depth 16, 250,000 visited
+nodes and 16 Mi characters of text across all fields. If other threads can
+write during capture and the export must reflect exactly one input state,
+synchronize those writes with the call. Report schema 1 exports structured
+findings and their keys, evaluations, conclusions, limitations and correlation
+decisions. Its capture limits are depth 12, 1,000,000 visited nodes,
+32 Mi characters of text and 512 evidence items per finding. Each evidence value has a
+`value_type`; integers are decimal strings to preserve 64-bit precision in
+JavaScript. Encode with `json.dumps(data, ensure_ascii=True, allow_nan=False)` for a
+JSON file or payload. Neither export anonymizes network or system information.
+
+Render all diagnostic strings with a plain-text widget mode, with markup,
+automatic links and other active content disabled. Pass strings through
+`diagnostic_display_text()` first to expose control characters, including bidi
+formatting, and limit the displayed input to 4,096 characters before escaping.
+Keep each field isolated in its own text element. Use exact `FindingKey` values within the same system and ruleset version,
+and use `Severity`, `EvaluationReasonCode` and `CorrelationDecision` for UI behavior.
+Localized titles and reason text are display data.
+
+### Unimplemented ICMP rule IDs
+
+`NET_002` and `NET_003` are absent from ruleset 0.9.0. They emit no findings
+or evaluations. There is no accepted rule specification in this repository
+that assigns either ID a distinct diagnostic purpose. Two related diagnostic
+questions illustrate what additional evidence would be required:
+
+- **Local-address reachability.** The collector probes a fixed loopback
+  address and records local interface addresses in a separate section.
+  It does not probe an individual interface address. A loopback reply
+  cannot establish reachability of that address through the interface.
+- **Fault localization between the host and a remote destination.** The
+  gateway and external pings are separate measurements. Echo Reply loss
+  can reflect filtering or rate limiting. These measurements do not identify
+  the failed hop or establish the cause of the loss.
+
+The implemented observations are `NET_001` (loopback), `NET_004` (gateway),
+`NET_005` (external targets), `NET_006` (partial loss), and `NET_009`
+(reported ping error events).
 
 ### Finding identity
 
@@ -205,8 +309,11 @@ DNS_008.2.ipv6 FindingKey(rule_id='DNS_008', target='dns.addresses:a.example', d
 ## Development and Testing
 
 ```bash
-python -m pip install -r requirements-dev.txt
-python -m pip install -e .
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --require-hashes --only-binary=:all: -r requirements-pip.txt
+python -m pip install --require-hashes --only-binary=:all: -r requirements-dev.txt
+python -m pip install --no-index --no-deps --no-build-isolation --check-build-dependencies -e .
 python -m pytest
 ```
 
@@ -221,7 +328,7 @@ The project is under active development.
 - Structured diagnostic snapshots — Implemented
 - Diagnostic analysis engine and correlation — Implemented for the scope above (ruleset 0.9.0)
 - Repair recommendations — Planned
-- Analysis report serialization — Planned
+- Analysis report export — Implemented (schema 1)
 - Graphical user interface — Planned
 - Version 1.0 release — Planned
 
