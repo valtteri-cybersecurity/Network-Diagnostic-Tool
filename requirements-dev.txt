@@ -1,4 +1,39 @@
-# Test dependencies. Both versions support the project's minimum Python version, 3.11.
-# pytest 9.0.3 fixes PYSEC-2026-1845 (reported by pip-audit in phase 13.2).
-pytest==9.2.0
-pytest-cov==7.1.0
+# Testing environment for Python 3.11–3.14.
+# PyPI SHA-256 digests of the approved wheels. Regenerate hashes when changing pins.
+# Editable builds from this environment use --no-build-isolation.
+-r requirements-pip.txt
+-r requirements-build.txt
+coverage==7.18.0 \
+    --hash=sha256:041b7da73462294b32e63d85556a58f28465e3b5b368069553d3e4f5414852e6 \
+    --hash=sha256:14574d625824113d0447912fe0b67ac98f89c2fbd53e4216d00f832b76b05bd6 \
+    --hash=sha256:1b7aee404e53abeab4dd6985556d5f87a229e8c372dd4fd52704e9f70898317c \
+    --hash=sha256:21df0391e721d8788466d83bf231850f4a4c49ddc9a6a77759667389937ffdf2 \
+    --hash=sha256:290dd85ee7e43a99a110c8e7506eb8f6943b651fb56f02600ba67a4c2f96be53 \
+    --hash=sha256:345b0afbeb6ae1925422592e420c7288584f1cdddefa602527f856c421ecde04 \
+    --hash=sha256:425f0b8fa746ecaf110ed3f831295feaf67d6ee539b9887d17c07504d0d464e8 \
+    --hash=sha256:53f00c1d9fee5218ae770fc003b8ae6233c2ca6962a4411312383cd6ccc01ea3 \
+    --hash=sha256:57b9a3dbaf80c7d55ee42f56020bec896b2c7ce320bca5a27f339956bf2564a6 \
+    --hash=sha256:5fe7960d3b39675efea1272b10cc3988a7b307c5bf75367bf5d9ff9637a5f28a \
+    --hash=sha256:61a01578d43e3bc88b9686cf736ea9127430db5a6060b3b45858c1eef3455128 \
+    --hash=sha256:7a90f20668cc0a1aedef26d366a0116fed09cb60efcfd4c48effb0f80637cff6 \
+    --hash=sha256:8fff70fbec357e1d392568772b4a242cc7dc54d76d30915090ebf8919e73a5fc \
+    --hash=sha256:9a63d93b51d8c9b39c202a6a6efe783cbc44264191471e02a50f1a978fbe9cc4 \
+    --hash=sha256:a28e71a2bc34bef6ae8e0bb03425cc8be334fc47ca564c1818947299f806f1c3 \
+    --hash=sha256:b4f867fe47373534b6caed43cbe3882a0f14766aa272e448a1cfc78595538185 \
+    --hash=sha256:c81ae6c62807cca4aa5df15912f77c2c35584ed5f2b0273953f99789a98d6247 \
+    --hash=sha256:cb93ebd8505845ff3dccfc8f4224e92494bd66e4cb6630c49c29a0c4753d1a65 \
+    --hash=sha256:d1a1a25e4b1090df14e09d75f6d9d72540533861ddc1c42e496aa00a92a49155 \
+    --hash=sha256:ee99c0421e1fd46082ea1331b0ac2953fc0503651b49f4c012623023ba046fe4 \
+    --hash=sha256:fef0517d326cc1010b5999af6d4940fc47b3d6e67fc8e4ff3b1430ba2f0cd312
+iniconfig==2.3.1 \
+    --hash=sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+pluggy==1.7.0 \
+    --hash=sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec
+pygments==2.21.0 \
+    --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9
+pytest==9.2.0 \
+    --hash=sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588
+pytest-cov==7.1.0 \
+    --hash=sha256:a0461110b7865f9a271aa1b51e516c9a95de9d696734a2f71e3e78f46e1d4678

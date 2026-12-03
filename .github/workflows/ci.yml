@@ -22,10 +22,6 @@ concurrency:
 
 env:
   PRIMARY_PYTHON: "3.12"
-  # Installer version used in every environment; it is audited with the dependencies.
-  PIP_VERSION: "26.3"
-  SETUPTOOLS_VERSION: "84.2.1"
-  PIP_AUDIT_VERSION: "2.10.1"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PIP_NO_INPUT: "1"
 
@@ -53,18 +49,15 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
-          pip-version: ${{ env.PIP_VERSION }}
           cache: pip
-          cache-dependency-path: requirements-dev.txt
-
-      - name: Upgrade setuptools on Python 3.11
-        if: ${{ matrix.python-version == '3.11' }}
-        run: python -m pip install --upgrade "setuptools==$SETUPTOOLS_VERSION"
+          cache-dependency-path: requirements-*.txt
 
       - name: Install test dependencies and the package
         run: |
-          python -m pip install -r requirements-dev.txt
-          python -m pip install -e .
+          python -m pip install --require-hashes --only-binary=:all: --force-reinstall -r requirements-pip.txt
+          python -m pip install --require-hashes --only-binary=:all: --force-reinstall -r requirements-dev.txt
+          python -m pip install --no-index --no-deps --no-build-isolation --check-build-dependencies -e .
+          python -m pip check
 
       - name: Record installed dependency versions
         run: |
@@ -75,6 +68,10 @@ jobs:
       - name: Run test suite
         # pytest exits non-zero on failures, collection errors and when no tests are collected.
         run: python -m pytest -ra --junitxml="reports/junit-py${{ matrix.python-version }}.xml"
+
+      - name: Require real Command Runner security tests to pass
+        if: ${{ !cancelled() }}
+        run: python .github/scripts/check_security_tests.py "reports/junit-py${{ matrix.python-version }}.xml"
 
       - name: Upload test report
         if: ${{ always() }}
@@ -108,14 +105,15 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PRIMARY_PYTHON }}
-          pip-version: ${{ env.PIP_VERSION }}
           cache: pip
-          cache-dependency-path: requirements-dev.txt
+          cache-dependency-path: requirements-*.txt
 
       - name: Install test dependencies and the package
         run: |
-          python -m pip install -r requirements-dev.txt
-          python -m pip install -e .
+          python -m pip install --require-hashes --only-binary=:all: --force-reinstall -r requirements-pip.txt
+          python -m pip install --require-hashes --only-binary=:all: --force-reinstall -r requirements-dev.txt
+          python -m pip install --no-index --no-deps --no-build-isolation --check-build-dependencies -e .
+          python -m pip check
 
       - name: Run test suite with coverage
         # Measured package and branch coverage are configured in pyproject.toml.
@@ -127,13 +125,21 @@ jobs:
           --cov-report=html:reports/htmlcov
           --junitxml=reports/junit-coverage.xml
 
+      - name: Require real Command Runner security tests to pass
+        if: ${{ !cancelled() }}
+        run: python .github/scripts/check_security_tests.py reports/junit-coverage.xml
+
       - name: Check line and branch coverage
         run: python .github/scripts/check_coverage.py reports/coverage.json --min-line 99 --min-branch 98
 
       - name: Run test suite in reverse order
         env:
           PYTHONPATH: .github/scripts
-        run: python -m pytest -q -p reverse_order -p no:cacheprovider
+        run: python -m pytest -q -p reverse_order -p no:cacheprovider --junitxml=reports/junit-reverse.xml
+
+      - name: Require security tests to pass in reverse order
+        if: ${{ !cancelled() }}
+        run: python .github/scripts/check_security_tests.py reports/junit-reverse.xml
 
       - name: Upload coverage reports
         if: ${{ always() }}
@@ -158,15 +164,16 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PRIMARY_PYTHON }}
-          pip-version: ${{ env.PIP_VERSION }}
           cache: pip
           cache-dependency-path: |
-            requirements-dev.txt
+            requirements-*.txt
             pyproject.toml
 
-      - name: Build wheel
-        # Build isolation installs the build backend declared in pyproject.toml.
-        run: python -m pip wheel . --no-deps --wheel-dir dist
+      - name: Build wheel from the locked environment
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: --force-reinstall -r requirements-pip.txt
+          python -m pip install --require-hashes --only-binary=:all: --force-reinstall -r requirements-build.txt
+          python -m pip wheel . --no-index --no-deps --no-build-isolation --check-build-dependencies --wheel-dir dist
 
       - name: Check wheel contents and metadata
         run: python .github/scripts/check_package.py pyproject.toml dist
@@ -174,9 +181,10 @@ jobs:
       - name: Install wheel into a clean virtual environment
         run: |
           python -m venv "$RUNNER_TEMP/wheel-venv"
-          "$RUNNER_TEMP/wheel-venv/bin/python" -m pip install "pip==$PIP_VERSION"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pip install --require-hashes --only-binary=:all: --force-reinstall -r requirements-pip.txt
           "$RUNNER_TEMP/wheel-venv/bin/python" -m pip install --no-deps --no-index dist/*.whl
-          "$RUNNER_TEMP/wheel-venv/bin/python" -m pip install -r requirements-dev.txt
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements-dev.txt
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pip check
 
       - name: Check installed package location and metadata
         # Runs outside the repository so that src/ cannot be imported by accident.
@@ -222,7 +230,11 @@ jobs:
         run: |
           cp -r tests "$RUNNER_TEMP/installed-tests"
           cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/wheel-venv/bin/python" -m pytest installed-tests -ra -p no:cacheprovider
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pytest installed-tests -ra -p no:cacheprovider --junitxml="$GITHUB_WORKSPACE/reports/junit-wheel.xml"
+
+      - name: Require security tests to pass against the installed wheel
+        if: ${{ !cancelled() }}
+        run: python .github/scripts/check_security_tests.py reports/junit-wheel.xml --test-root installed-tests
 
       - name: Upload wheel
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -240,11 +252,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PRIMARY_PYTHON }}
-          pip-version: ${{ env.PIP_VERSION }}
 
       - name: Download installed dependency lists
         # The audited versions are exactly those installed by the test jobs.
@@ -254,41 +270,33 @@ jobs:
           path: dependency-lists
           merge-multiple: true
 
-      - name: Install pip-audit
+      - name: Install locked audit tooling
         run: |
           python -m venv "$RUNNER_TEMP/audit-venv"
-          "$RUNNER_TEMP/audit-venv/bin/python" -m pip install "pip==$PIP_VERSION"
-          "$RUNNER_TEMP/audit-venv/bin/python" -m pip install "pip-audit==$PIP_AUDIT_VERSION"
+          audit_python="$RUNNER_TEMP/audit-venv/bin/python"
+          "$audit_python" -m pip install --require-hashes --only-binary=:all: --force-reinstall -r requirements-pip.txt
+          "$audit_python" -m pip install --require-hashes --only-binary=:all: --force-reinstall -r requirements-build.txt -r requirements-audit.txt
+          "$audit_python" -m pip check
+          "$audit_python" -m pip freeze --all > dependency-lists/audit-tooling.txt
 
-      - name: Audit dependencies
-        # Every list is pinned (pip freeze), so --no-deps audits exactly these direct
-        # and transitive versions. --strict fails when a package cannot be audited.
-        # Any vulnerability, network error or missing list fails this step.
+      - name: Audit the installed test, build and audit dependencies
         run: |
           shopt -s nullglob
           lists=(dependency-lists/installed-py*.txt)
-          # One list per Python version in the tests matrix; update with the matrix.
           if [ "${#lists[@]}" -ne 4 ]; then
-            echo "Expected 4 dependency lists, found ${#lists[@]}"
+            echo "Expected four Python dependency lists, found ${#lists[@]}"
             exit 1
           fi
           mkdir -p reports
           status=0
-          for list in "${lists[@]}"; do
+          for list in "${lists[@]}" dependency-lists/audit-tooling.txt; do
             name=$(basename "$list" .txt)
             echo "::group::Audit $name"
-            "$RUNNER_TEMP/audit-venv/bin/pip-audit" --requirement "$list" --no-deps --strict \
+            # With --disable-pip, pip-audit includes the locked pip and setuptools
+            # themselves instead of using pip's isolated requirement resolver.
+            "$RUNNER_TEMP/audit-venv/bin/pip-audit" --requirement "$list" --no-deps --disable-pip --strict \
               --progress-spinner off --desc on --format json --output "reports/audit-$name.json" || status=1
-            "$RUNNER_TEMP/audit-venv/bin/python" - "reports/audit-$name.json" <<'EOF' || true
-          import json, sys
-          with open(sys.argv[1], encoding="utf-8") as report:
-              dependencies = json.load(report)["dependencies"]
-          for dependency in dependencies:
-              for vulnerability in dependency.get("vulns", []):
-                  fixed = ", ".join(vulnerability.get("fix_versions") or []) or "no fix"
-                  print(f"VULNERABLE {dependency['name']} {dependency['version']}: {vulnerability['id']} (fixed in {fixed})")
-          print(f"{len(dependencies)} packages audited")
-          EOF
+            python .github/scripts/check_dependency_audit.py "$list" "reports/audit-$name.json" || status=1
             echo "::endgroup::"
           done
           exit "$status"

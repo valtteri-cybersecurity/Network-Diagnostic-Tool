@@ -1,6 +1,6 @@
 [build-system]
-# Minimum version includes the reported setuptools security fixes.
-requires = ["setuptools>=84.1.0"]
+# Keep this pin synchronized with requirements-build.txt.
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -23,7 +23,7 @@ where = ["src"]
 # Test dependencies are listed only in requirements-dev.txt (also used by the Dockerfile).
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", ".github/scripts"]
 
 [tool.coverage.run]
 source = ["network_diagnostic"]

@@ -13,16 +13,19 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 RUN python3 -m venv /opt/venv
 
-ENV PATH="/opt/venv/bin:${PATH}"
+ENV PATH="/opt/venv/bin:${PATH}" \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_INPUT=1
 
 WORKDIR /app
 
-COPY requirements-dev.txt /app/
+COPY requirements-pip.txt requirements-build.txt requirements-dev.txt /app/
 
-RUN pip install --no-cache-dir -r requirements-dev.txt
+RUN python -m pip install --no-cache-dir --require-hashes --only-binary=:all: --force-reinstall -r requirements-pip.txt && \
+    python -m pip install --no-cache-dir --require-hashes --only-binary=:all: --force-reinstall -r requirements-dev.txt
 
 COPY . .
 
-RUN python -m pip install --no-cache-dir -e .
+RUN python -m pip install --no-index --no-deps --no-build-isolation --check-build-dependencies -e .
 
 CMD ["bash"]
