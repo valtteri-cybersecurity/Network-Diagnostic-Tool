@@ -25,7 +25,7 @@ becomes an empty report.
 """
 
 from network_diagnostic.diagnostic_analysis.context import (
-    AnalysisContext, Availability, build_analysis_context, operation_results, result_availability,
+    AnalysisContext, Availability, _owned_context, build_analysis_context, operation_results, result_availability,
 )
 from network_diagnostic.diagnostic_analysis.correlation import correlate_findings
 from network_diagnostic.diagnostic_analysis.engine import execute_rules
@@ -105,6 +105,7 @@ def build_analysis_report(
     """
     if type(ruleset_limitations) is not tuple:
         raise ValueError("ruleset_limitations must be a tuple")
+    context = _owned_context(context)
     execution = execute_rules(context, rules)
     conclusions, correlation_limitations, correlation_evaluations = correlate_findings(context, execution)
     limitations = []
@@ -142,10 +143,9 @@ def analyze_snapshot(snapshot: DiagnosticSnapshot) -> AnalysisReport:
     do not change it. The same snapshot always gives an equal report. Raises
     ValueError for anything but a valid DiagnosticSnapshot.
 
-    Usage condition: the snapshot is analysed in place, not copied. The caller
-    must not modify it, for example from another thread, until this function
-    returns; a change by a rule is detected, a concurrent change by the caller
-    is not.
+    Capture is bounded and validates the detached data. Callers must
+    synchronize writes during capture if they require an atomic view of a
+    concurrently edited source.
     """
     context = build_analysis_context(snapshot)
     report = build_analysis_report(context, ANALYSIS_RULES, RULESET_VERSION, RULESET_LIMITATIONS)

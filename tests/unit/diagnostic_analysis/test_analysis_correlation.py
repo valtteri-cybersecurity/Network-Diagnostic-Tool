@@ -10,7 +10,10 @@ import pytest
 from network_diagnostic.common.models import ExecutionStatus
 from network_diagnostic.diagnostic_analysis.engine import RuleDefinition, execute_rules
 from network_diagnostic.diagnostic_analysis.evidence import snapshot_evidence
-from network_diagnostic.diagnostic_analysis.models import EvaluationStatus, Evidence, EvidenceStrength, RuleResult
+from network_diagnostic.diagnostic_analysis.models import (
+    CorrelationDecision, CorrelationEvaluation, CorrelationReasonCode, EvaluationStatus, Evidence, EvidenceStrength,
+    RuleResult,
+)
 from network_diagnostic.diagnostic_analysis.report_builder import analyze_snapshot, build_analysis_report
 from network_diagnostic.diagnostic_analysis.rules import ANALYSIS_RULES, RULESET_LIMITATIONS, RULESET_VERSION
 from network_diagnostic.diagnostics.dns.models import AddressFamilyResult, DnsAddressResult, DnsLatencyResult, DnsQueryResult
@@ -387,11 +390,23 @@ def test_correlation_does_not_modify_execution_objects(make_context, make_result
     context = make_context(**full_scenario(make_result, make_ping))
     execution = execute_rules(context, ANALYSIS_RULES)
     original = copy.deepcopy(execution)
-    conclusions, limitations = correlate_findings(context, execution)
+    conclusions, limitations, evaluations = correlate_findings(context, execution)
 
     assert execution == original
     assert len(conclusions) == 5
     assert limitations == ()
+    formed = CorrelationDecision.FORMED
+    not_evaluated = CorrelationDecision.NOT_EVALUATED
+    absent = CorrelationReasonCode.INPUT_FINDINGS_ABSENT
+    assert evaluations == (
+        CorrelationEvaluation("CORR_001.ipv4", formed, finding_ids=("ROUTE_001.ipv4", "IFACE_001.2")),
+        CorrelationEvaluation("CORR_002.localhost", formed, finding_ids=("IFACE_003.1", "NET_001.localhost")),
+        CorrelationEvaluation("CORR_003.name_lookup", formed, finding_ids=("DNS_001.query", "DNS_006.latency")),
+        CorrelationEvaluation("CORR_004.localhost", not_evaluated, absent),
+        CorrelationEvaluation("CORR_004.gateway", not_evaluated, absent),
+        CorrelationEvaluation("CORR_004.internet", formed, finding_ids=("NET_006.internet", "NET_009.internet")),
+        CorrelationEvaluation("CORR_004.google.com", formed, finding_ids=("NET_006.google.com", "NET_009.google.com")),
+    )
 
 
 @pytest.mark.parametrize("families, interface, has_default", [

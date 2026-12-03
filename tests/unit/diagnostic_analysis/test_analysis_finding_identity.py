@@ -810,7 +810,7 @@ def test_the_policy_table_covers_exactly_the_registered_rules():
 
     assert len(registered) == 38
     assert set(DISCRIMINATOR_POLICY) == registered
-    assert RULESET_VERSION == "0.7.0"
+    assert RULESET_VERSION == "0.8.0"
 
 
 def test_every_finding_of_a_rich_report_follows_its_rules_policy(make_context, make_result, make_ping):
@@ -1114,7 +1114,7 @@ def test_severities_and_statuses_of_a_representative_snapshot_are_unchanged(make
                 assert finding.severity is severity, (rule_id, target)
                 found = True
         assert found, (rule_id, target)
-    assert report.ruleset_version == "0.7.0"
+    assert report.ruleset_version == "0.8.0"
     statuses = {}
     for evaluation in report.evaluations:
         statuses[(evaluation.rule_id, evaluation.target)] = evaluation.status

@@ -424,7 +424,9 @@ def scenario_partial_sections(make_result, make_ping):
         ipv6_addresses=[], ipv4=family4, ipv6=family6,
     )
     statistics = InterfaceStatisticsReport(interfaces=[good_link(1, "lo"), good_link(2, "eth0")], rejected_interface_count=1)
-    local = LocalIpConfiguration(interfaces=[InterfaceAddresses(2, "eth0", [LocalAddress(4, "192.0.2.10", 24, "global")])])
+    local = LocalIpConfiguration(interfaces=[
+        InterfaceAddresses(2, "eth0", [LocalAddress(4, "192.0.2.10", 24, "global")], rejected_address_count=1),
+    ])
     return {
         "routing": make_result("routing", S.PARTIAL, routing, (("parsing_failed", "interface"),)),
         "dns_addresses": (make_result(EXAMPLE_LOOKUP, S.PARTIAL, lookup, (("command_timeout", "ipv6"),)),),
@@ -438,7 +440,7 @@ def scenario_partial_sections(make_result, make_ping):
 def scenario_incomplete_values(make_result, make_ping):
     ping = PingResult(
         target="gateway", execution_status=ExecutionStatus.COMPLETED, packets_sent=None, packets_received=None,
-        packet_loss_percent=None, reachable=None, packet_loss_status=None, icmp_errors=None,
+        packet_loss_percent=None, reachable=None, packet_loss_status=PacketLossStatus.UNAVAILABLE, icmp_errors=None,
     )
     statistics = InterfaceStatisticsReport(interfaces=[
         InterfaceStatistics(interface_index=1, interface_name="lo", operational_state="UP"),
@@ -455,7 +457,8 @@ def scenario_incomplete_values(make_result, make_ping):
 def scenario_inconsistent_values(make_result, make_ping):
     statistics = InterfaceStatisticsReport(interfaces=[good_link(1, "eth0"), good_link(2, "eth0")])
     routing = RoutingSnapshot(routes=["default via 192.0.2.1 dev eth0", "default nhid 3"], interface="eth1", gateway="192.0.2.1")
-    ping = make_ping("localhost", sent=3, received=7, loss=0.0, reachable=True)
+    # The counts are valid individually. The reachability summary contradicts the replies.
+    ping = make_ping("localhost", sent=3, received=3, loss=0.0, reachable=False)
     return {
         "interface_statistics": make_result("interface_statistics", S.COMPLETED, statistics),
         "routing": make_result("routing", S.COMPLETED, routing),
@@ -597,7 +600,8 @@ SCENARIO_RULE_CODES = (
     ("not_requested", "ROUTE_001", "NOT_REQUESTED"), ("not_requested", "SEC_001", "NOT_REQUESTED"),
     ("not_requested", "LINK_001", "NOT_REQUESTED"), ("not_requested", "IFACE_001", "NOT_REQUESTED"),
     ("not_requested", "DNS_008", "NOT_REQUESTED"),
-    ("missing_sections", "NET_001", "NOT_PRESENT"), ("missing_sections", "DNS_008", "NO_SUBJECT"),
+    ("missing_sections", "NET_001", "NO_SUBJECT"), ("missing_sections", "DNS_008", "NOT_REQUESTED"),
+    ("missing_sections", "NET_004", "NOT_PRESENT"),
     ("missing_sections", "LINK_001", "NOT_PRESENT"), ("missing_sections", "IFACE_003", "NOT_PRESENT"),
     ("unsupported", "NET_001", "UNSUPPORTED"), ("unsupported", "DNS_002", "UNSUPPORTED"),
     ("unsupported", "SEC_002", "UNSUPPORTED"), ("unsupported", "LINK_002", "UNSUPPORTED"),
@@ -614,10 +618,11 @@ SCENARIO_RULE_CODES = (
     ("dependency_unavailable", "NET_001", "DEPENDENCY_UNAVAILABLE"),
     ("dependency_unavailable", "DNS_001", "DEPENDENCY_UNAVAILABLE"),
     ("dependency_unavailable", "ROUTE_001", "DEPENDENCY_UNAVAILABLE"),
-    ("dns_no_response", "DNS_002", "DNS_NO_RESPONSE"), ("dns_no_response", "DNS_005", "DNS_NO_RESPONSE"),
+    ("dns_no_response", "DNS_005", "DNS_NO_RESPONSE"),
     ("dns_no_response", "DNS_006", "DNS_NO_RESPONSE"), ("dns_no_response", "DNS_007", "DNS_NO_RESPONSE"),
     ("incomplete_values", "NET_004", "INCOMPLETE_DATA"),
     ("incomplete_values", "IFACE_003", "INCOMPLETE_DATA"),
+    ("inconsistent_values", "NET_001", "INCONSISTENT_DATA"),
     ("unrecognized_values", "SEC_001", "UNRECOGNIZED_VALUE"),
     ("no_subject", "LINK_001", "NO_SUBJECT"),
 )
@@ -664,12 +669,24 @@ def test_dns_no_response_is_never_a_generic_collection_failure(make_context, mak
     report = analyze_scenario("dns_no_response", make_context, make_result, make_ping)
     checked = []
     for evaluation in report.evaluations:
-        if evaluation.rule_id in ("DNS_002", "DNS_005", "DNS_006", "DNS_007"):
+        if evaluation.rule_id not in ("DNS_002", "DNS_005", "DNS_006", "DNS_007"):
+            continue
+        assert evaluation.target == "dns.latency"
+        if evaluation.rule_id == "DNS_002":
+            assert evaluation.status is E.MATCHED
+            assert evaluation.reason_code is None
+        else:
             assert evaluation.status is E.INSUFFICIENT_DATA
-            assert evaluation.target == "dns.latency"
             assert evaluation.reason_code is R.DNS_NO_RESPONSE
-            checked.append(evaluation.rule_id)
+        checked.append(evaluation.rule_id)
     assert checked == ["DNS_002", "DNS_005", "DNS_006", "DNS_007"]
+    dns_findings = []
+    for finding in report.findings:
+        if finding.rule_id in checked:
+            dns_findings.append(finding)
+    finding, = dns_findings
+    assert finding.finding_id == "DNS_002.latency"
+    assert finding.severity is Severity.WARNING
     for evaluation in report.evaluations:
         if evaluation.target == "dns.latency":
             assert evaluation.reason_code is not R.COLLECTION_FAILED
@@ -845,4 +862,15 @@ def test_ruleset_version_is_the_reason_code_release():
     assert RULESET_VERSION == "0.8.0"
 
 
-EXPECTED_RICH_IDENTITY = []
+EXPECTED_RICH_IDENTITY = [
+    ("NET_001.localhost", "NET_001", "ping.localhost", None, Severity.WARNING),
+    ("NET_006.internet", "NET_006", "ping.internet", None, Severity.INFO),
+    ("NET_009.internet", "NET_009", "ping.internet", None, Severity.INFO),
+    ("DNS_001.query", "DNS_001", "dns.query", None, Severity.WARNING),
+    ("DNS_005.latency", "DNS_005", "dns.latency", None, Severity.INFO),
+    ("SEC_001.1", "SEC_001", "tcp:0.0.0.0:22", None, Severity.INFO),
+    ("SEC_003.2", "SEC_003", "udp:192.0.2.10:68", None, Severity.INFO),
+    ("IFACE_001.2", "IFACE_001", "eth0", None, Severity.INFO),
+    ("IFACE_003.1", "IFACE_003", "lo", None, Severity.INFO),
+    ("ROUTE_001.ipv4", "ROUTE_001", "ipv4", None, Severity.INFO),
+]

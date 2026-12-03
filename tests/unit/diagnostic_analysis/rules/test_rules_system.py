@@ -79,7 +79,7 @@ def test_rules_are_registered_once_in_their_order():
         "ROUTE_001", "ROUTE_002", "ROUTE_003", "ROUTE_004", "ROUTE_005", "ROUTE_006",
     ]
     assert len(set(rule_ids)) == len(rule_ids)
-    assert RULESET_VERSION == "0.7.0"
+    assert RULESET_VERSION == "0.8.0"
 
 
 def test_every_snapshot_code_has_exactly_one_classification():

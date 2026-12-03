@@ -1,17 +1,11 @@
-"""Read-only access to the observations of one validated diagnostic snapshot.
+"""Owned observations and availability helpers for analysis."""
 
-The analysis context collects nothing and copies nothing: it refers to the
-snapshot and its existing CollectionResult envelopes. Availability is decided
-only from the collection status and the controlled issue codes, never from
-free-form error text, the Linux distribution or the network configuration.
-"""
-
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
 from network_diagnostic.diagnostic_analysis.models import EvaluationReasonCode
-from network_diagnostic.snapshot.models import CollectionResult, DiagnosticSnapshot
+from network_diagnostic.snapshot.models import CollectionResult, DiagnosticSnapshot, _copy_snapshot_for_analysis
 from network_diagnostic.snapshot.status import (
     COLLECTION_ISSUE_MESSAGES, CollectionStatus, SKIPPED_ISSUE_CODES, TIMEOUT_ISSUE_CODES,
 )
@@ -60,24 +54,42 @@ AVAILABILITY_REASON_CODES = {
 USABLE_STATUSES = (CollectionStatus.COMPLETED, CollectionStatus.PARTIAL)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class AnalysisContext:
-    """A validated snapshot prepared for analysis rules.
+    """Own a validated observation graph and expose detached snapshots."""
 
-    Read-only contract: the context refers to the caller's mutable snapshot and
-    does not copy it. frozen only prevents replacing the reference; it does not
-    make the snapshot or its results immutable. Analysis code must not modify
-    the snapshot, and the caller must not modify it while it is analysed.
-    Creating the context rejects anything but a valid DiagnosticSnapshot.
-    """
+    _snapshot: DiagnosticSnapshot
+    _working: bool = field(init=False, repr=False, compare=False)
 
-    snapshot: DiagnosticSnapshot
+    def __init__(self, snapshot: DiagnosticSnapshot) -> None:
+        owned = _copy_snapshot_for_analysis(snapshot)
+        owned.validate()
+        object.__setattr__(self, "_snapshot", owned)
+        object.__setattr__(self, "_working", False)
 
-    def __post_init__(self) -> None:
-        if type(self.snapshot) is not DiagnosticSnapshot:
-            raise ValueError("snapshot must be a DiagnosticSnapshot")
-        # The snapshot's own validation; an invalid model raises ValueError.
-        self.snapshot.validate()
+    @classmethod
+    def _for_rule(cls, snapshot: DiagnosticSnapshot) -> "AnalysisContext":
+        """Expose a disposable working copy of the validated observations."""
+        context = object.__new__(cls)
+        object.__setattr__(context, "_snapshot", _copy_snapshot_for_analysis(snapshot))
+        object.__setattr__(context, "_working", True)
+        return context
+
+    @property
+    def snapshot(self) -> DiagnosticSnapshot:
+        """Return the rule's working snapshot or a detached public view."""
+        if self._working:
+            return self._snapshot
+        return _copy_snapshot_for_analysis(self._snapshot)
+
+
+def _owned_context(context: AnalysisContext) -> AnalysisContext:
+    """Pin the input of an analysis entry point, including a nested invocation."""
+    if type(context) is not AnalysisContext:
+        raise ValueError("context must be an AnalysisContext")
+    if context._working:
+        return AnalysisContext(context.snapshot)
+    return context
 
 
 def build_analysis_context(snapshot: DiagnosticSnapshot) -> AnalysisContext:

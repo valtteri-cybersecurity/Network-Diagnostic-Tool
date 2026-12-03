@@ -297,7 +297,11 @@ def test_10_empty_findings_do_not_claim_a_healthy_network(make_context, make_pin
     assert report.findings == ()
     # The report has no health score, certainty percentage or overall status field.
     fields = list(report.__dataclass_fields__)
-    assert fields == ["snapshot_id", "ruleset_version", "findings", "evaluations", "conclusions", "limitations"]
+    assert fields == [
+        "snapshot_id", "ruleset_version", "findings", "evaluations", "conclusions", "limitations",
+        "correlation_evaluations",
+    ]
+    assert report.conclusions == ()
 
 
 def test_11_every_collection_failed_without_an_overall_diagnosis(make_context, make_result):

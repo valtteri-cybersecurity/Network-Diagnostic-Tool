@@ -50,9 +50,35 @@ def statuses(report):
 
 
 def test_ruleset_version_is_a_single_constant_separate_from_other_versions():
-    assert RULESET_VERSION == "0.7.0"
+    assert RULESET_VERSION == "0.8.0"
     assert report_builder.RULESET_VERSION is RULESET_VERSION
     assert report_builder.ANALYSIS_RULES is ANALYSIS_RULES
+
+
+def test_report_uses_captured_observations_through_correlation(make_context, make_ping, monkeypatch):
+    snapshot = make_context(pings=(make_ping("gateway"),)).snapshot
+    expected = copy.deepcopy(snapshot)
+    correlate = report_builder.correlate_findings
+    observations = []
+
+    def external_edit(working):
+        snapshot.pings[0].value.packet_loss_percent = -1
+        observations.append(working.snapshot)
+        return RuleResult(evaluations=(RuleEvaluation("test.external_edit", E.NOT_MATCHED),))
+
+    def verify_correlation(context, execution):
+        # Even the last rule's retained workspace is independent of correlation.
+        observations[0].pings[0].value.packet_loss_percent = -1
+        assert context.snapshot == expected
+        return correlate(context, execution)
+
+    monkeypatch.setattr(report_builder, "ANALYSIS_RULES", (RuleDefinition("test.external_edit", external_edit),))
+    monkeypatch.setattr(report_builder, "correlate_findings", verify_correlation)
+
+    report = analyze_snapshot(snapshot)
+
+    assert report.snapshot_id == expected.snapshot_id
+    assert report.evaluations[0].rule_id == "test.external_edit"
 
 
 # --- Reports from the production ruleset ---------------------------------------------
