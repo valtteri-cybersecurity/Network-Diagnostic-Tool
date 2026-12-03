@@ -509,14 +509,14 @@ def test_net_009_icmp_errors_are_matched(make_context, make_ping, name):
     assert statuses(execution) == {"ping." + name: E.MATCHED}
     finding = execution.findings[0]
     assert finding.finding_id == "NET_009." + name
-    assert finding.title == "ICMP error messages reported by ping"
+    assert finding.title == "Error events reported by ping"
     assert finding.evidence[-1] == Evidence("ping." + name, "icmp_errors", 3, name)
     assert "not Echo Replies" in finding.description
 
 
 def test_net_009_boundaries(make_context, make_ping):
     pings = (
-        make_ping("localhost", icmp_errors=1),
+        make_ping("localhost", icmp_errors=6),
         make_ping("gateway", icmp_errors=0),
         make_ping("internet", icmp_errors=None),
     )

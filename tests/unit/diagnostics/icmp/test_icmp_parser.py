@@ -41,7 +41,7 @@ def test_parse_ping_statistics_reads_successful_measurements(fixture_name, recei
         target="example.com", execution_status=ExecutionStatus.COMPLETED,
         packets_sent=3, packets_received=received, packet_loss_percent=loss,
         min_rtt_ms=10.0, avg_rtt_ms=average, max_rtt_ms=maximum, mdev_ms=deviation,
-        reachable=True, raw_output=output,
+        reachable=True, raw_output=output, address_family=4,
     )
 
 
@@ -55,7 +55,7 @@ def test_parse_ping_statistics_accepts_round_trip_statistics():
         target="example.com", execution_status=ExecutionStatus.COMPLETED,
         packets_sent=3, packets_received=3, packet_loss_percent=0.0,
         min_rtt_ms=10.0, avg_rtt_ms=12.5, max_rtt_ms=15.0, mdev_ms=2.041,
-        reachable=True, raw_output=output,
+        reachable=True, raw_output=output, address_family=4,
     )
 
 
@@ -67,7 +67,7 @@ def test_parse_ping_statistics_reports_total_loss_as_completed_measurement_witho
     assert result == PingResult(
         target="internet", execution_status=ExecutionStatus.COMPLETED,
         packets_sent=3, packets_received=0, packet_loss_percent=100.0,
-        reachable=False, raw_output=output, icmp_errors=3,
+        reachable=False, raw_output=output, icmp_errors=3, address_family=4,
     )
     # Missing RTT values stay None; they are not zero.
     assert result.min_rtt_ms is None
@@ -355,3 +355,59 @@ def test_parse_ping_statistics_accepts_decimal_token_length_boundary():
 
     assert result.packet_loss_percent == 0.0
     assert (result.min_rtt_ms, result.avg_rtt_ms, result.max_rtt_ms, result.mdev_ms) == (0.0, 0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize("header, expected", [
+    ("PING example.com (2001:db8::1) 56 data bytes", 6),
+    ("PING fe80::1%eth0(fe80::1%eth0) 56 data bytes", 6),
+    ("PING ::1 56 data bytes", 6),
+    ("PING 127.0.0.1 56(84) bytes of data.", 4),
+    ("PING (2001:db8::1) 56 data bytes", None),
+    ("PING example.com (fe80::1%invalid scope) 56 data bytes", None),
+    ("PING example.com (::ffff:192.0.2.1) 56 data bytes", 6),
+    ("PING example.com (192.0.2.1) 56(84) bytes of data.", 4),
+    ("PING example.com 56 data bytes", None),
+    ("PING example.com (2001:db8::1", None),
+    ("PING ::1 56 data bytes\nPING 127.0.0.1 56 data bytes", None),
+])
+def test_ping_family_comes_from_one_numeric_destination(header, expected):
+    result = icmp_parser.parse_ping_statistics(header + "\n" + SUMMARY + RTT, "google.com")
+
+    assert result.address_family == expected
+    assert result.packets_received == 3
+    assert result.avg_rtt_ms is not None
+
+
+def test_ipv6_total_loss_with_more_error_events_than_lost_probes():
+    text = "PING example.com (2001:db8::1) 56 data bytes\n"
+    text += "3 packets transmitted, 0 received, +5 errors, 100% packet loss\n"
+
+    result = icmp_parser.parse_ping_statistics(text, "google.com")
+
+    assert result.address_family == 6
+    assert result.icmp_errors == 5
+    assert result.packets_received == 0
+    assert result.packet_loss_percent == 100
+    assert result.avg_rtt_ms is None
+
+
+@pytest.mark.parametrize("field", ["+2 errors, +3 errors", "+2 errors extra", "+9007199254740992 errors"])
+def test_ipv6_rejects_malformed_or_out_of_range_error_totals(field):
+    text = "PING example.com (2001:db8::1) 56 data bytes\n"
+    text += f"3 packets transmitted, 0 received, {field}, 100% packet loss\n"
+
+    with parsing_error("Unable to parse packet statistics"):
+        icmp_parser.parse_ping_statistics(text, "google.com")
+
+
+@pytest.mark.parametrize("received, loss, rtt, failure", [
+    (1, 100, RTT, "Invalid packet statistics: packet loss does not match packet counts"),
+    (1, 66.667, "", "No latency data available"),
+    (0, 100, RTT, "Invalid latency statistics: latency reported without received packets"),
+])
+def test_ipv6_rejects_contradictory_summaries(received, loss, rtt, failure):
+    header = "PING example.com (2001:db8::1) 56 data bytes\n"
+    summary = f"3 packets transmitted, {received} received, {loss}% packet loss\n"
+
+    with parsing_error(failure):
+        icmp_parser.parse_ping_statistics(header + summary + rtt, "google.com")

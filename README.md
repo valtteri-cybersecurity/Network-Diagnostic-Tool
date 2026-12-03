@@ -116,16 +116,25 @@ records the scope of its evidence. Separately collected sections can describe
 different network states. An empty `conclusions` field leaves network health
 undetermined.
 
-The analysis ruleset version is `0.7.0` (`AnalysisReport.ruleset_version`). It contains
+The analysis ruleset version is `0.9.0` (`AnalysisReport.ruleset_version`). It contains
 38 analysis rules (SYS, NET, DNS, LINK, SEC, IFACE, IP and ROUTE) and four correlation
 rules. Interface counters are cumulative, so one snapshot does not show a current
 error or drop rate. A listening socket does not show external reachability, firewall
 behaviour or a vulnerability. The system lookup (`getent`, NSS) and the DNS query
 (`dig`) are reported separately. Loopback configuration is recognized from the
-interface name `lo`.
+interface name `lo`. The IPv4 loopback correlation requires an observed IPv4
+ping destination. DNS correlation compares names without regard to ASCII case
+and retains the original spelling in the evidence.
 
 `network_diagnostic.snapshot.serialization.snapshot_to_dict()` returns a snapshot as
 JSON-compatible Python containers (schema versions 1 and 2); it does not write files.
+Schema 2 includes `address_family` (4 or 6) in a ping value when ping reports a
+numeric destination. An unknown family leaves the field absent. Schema 1 keeps
+its existing fields. The legacy `icmp_errors` counter records ping summary
+error events, which may include local errors. Distinct lost probes are counted
+from sent packets and Echo Replies. A stopped NetworkManager is collected as
+`UNAVAILABLE / dependency_unavailable`, separately from a missing `nmcli`.
+
 `AnalysisReport` is a Python object and has no serialization or JSON contract yet.
 
 ### Finding identity
@@ -210,7 +219,7 @@ The project is under active development.
 - Diagnostic collection engine — Implemented
 - Security hardening — Implemented
 - Structured diagnostic snapshots — Implemented
-- Diagnostic analysis engine and correlation — Implemented for the scope above (ruleset 0.7.0)
+- Diagnostic analysis engine and correlation — Implemented for the scope above (ruleset 0.9.0)
 - Repair recommendations — Planned
 - Analysis report serialization — Planned
 - Graphical user interface — Planned

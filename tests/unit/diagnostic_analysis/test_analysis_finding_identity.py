@@ -128,8 +128,9 @@ def failed_lookup(make_result, name, ipv4_code, ipv6_code):
     return make_result("dns.addresses:" + name, S.FAILED, issues=((ipv4_code, "ipv4"), (ipv6_code, "ipv6")))
 
 
-def silent_ping(make_ping, target):
-    return make_ping(target, received=0, loss=100.0, reachable=False, loss_status=PacketLossStatus.TOTAL_LOSS)
+def silent_ping(make_ping, target, address_family=None):
+    return make_ping(target, received=0, loss=100.0, reachable=False, loss_status=PacketLossStatus.TOTAL_LOSS,
+                     address_family=address_family)
 
 
 def lossy_ping(make_ping, target):
@@ -165,7 +166,7 @@ def rich_sections(make_result, make_ping, flip=False, extra=False):
         lookup(make_result, "example.edu", ["192.0.2.81"], []),
         failed_lookup(make_result, "example.net", "command_timeout", "command_execution_failed"),
     ]
-    pings = [silent_ping(make_ping, "localhost"), silent_ping(make_ping, "gateway"), lossy_ping(make_ping, "internet")]
+    pings = [silent_ping(make_ping, "localhost", address_family=4), silent_ping(make_ping, "gateway"), lossy_ping(make_ping, "internet")]
     if extra:
         interfaces.append(link(4, "eth9", True, True, rx=counters(errors=7)))
         local.append(link_local_interface(4, "eth9", "169.254.7.7"))
@@ -810,7 +811,7 @@ def test_the_policy_table_covers_exactly_the_registered_rules():
 
     assert len(registered) == 38
     assert set(DISCRIMINATOR_POLICY) == registered
-    assert RULESET_VERSION == "0.8.0"
+    assert RULESET_VERSION == "0.9.0"
 
 
 def test_every_finding_of_a_rich_report_follows_its_rules_policy(make_context, make_result, make_ping):
@@ -1004,7 +1005,7 @@ def test_all_four_correlation_families_still_reference_present_findings(make_con
         link(1, "lo", False, False), link(2, "eth0", True, False),
     ])
     sections["pings"] = (
-        silent_ping(make_ping, "localhost"), lossy_ping(make_ping, "internet"), lossy_ping(make_ping, "google.com"),
+        silent_ping(make_ping, "localhost", address_family=4), lossy_ping(make_ping, "internet"), lossy_ping(make_ping, "google.com"),
     )
 
     report = analyze(make_context, **sections)
@@ -1114,7 +1115,7 @@ def test_severities_and_statuses_of_a_representative_snapshot_are_unchanged(make
                 assert finding.severity is severity, (rule_id, target)
                 found = True
         assert found, (rule_id, target)
-    assert report.ruleset_version == "0.8.0"
+    assert report.ruleset_version == "0.9.0"
     statuses = {}
     for evaluation in report.evaluations:
         statuses[(evaluation.rule_id, evaluation.target)] = evaluation.status

@@ -30,9 +30,11 @@ from network_diagnostic.diagnostics.dns.models import (
 )
 from network_diagnostic.diagnostics.icmp import collector as icmp_collector
 from network_diagnostic.diagnostics.icmp.models import PingResult
+from network_diagnostic.diagnostics.interfaces import collector as interface_collector
 from network_diagnostic.diagnostics.routing import collector as routing_collector
 from network_diagnostic.diagnostics.routing.models import RoutingSnapshot
 from network_diagnostic.diagnostics.system.models import SystemInfo
+from network_diagnostic.infrastructure import command_runner
 from network_diagnostic.infrastructure.command_runner import CommandResult
 from network_diagnostic.snapshot import collector as snapshot_collector
 from network_diagnostic.snapshot import interpretation, serialization
@@ -1704,3 +1706,48 @@ def test_schema_1_merges_causes_of_one_field_that_project_to_the_same_code():
     assert exported_pairs(v2) == [
         ("command_timeout", "routes"), ("command_not_found", "routes"), ("parsing_failed", "hostname"),
     ]
+
+
+@pytest.mark.parametrize("error, status, code", [
+    (CommandExecutionError("localized output", return_code=8), S.UNAVAILABLE, "dependency_unavailable"),
+    (CommandNotFoundError("missing nmcli"), S.UNAVAILABLE, "command_not_found"),
+    (CommandExecutionError("other failure", return_code=1), S.FAILED, "command_execution_failed"),
+])
+def test_network_manager_service_and_nmcli_failures_remain_distinct(monkeypatch, error, status, code):
+    runner = Mock(side_effect=error)
+    monkeypatch.setattr(interface_collector, "run_command", runner)
+
+    result = collect(monkeypatch, include_interfaces=True).interfaces
+
+    assert result.status is status
+    assert result.value is None
+    assert issue_pairs(result) == [(code, None)]
+    runner.assert_called_once()
+
+
+@pytest.mark.parametrize("routing_available", [True, False])
+def test_missing_hostname_binary_retains_structured_cause(monkeypatch, tmp_path, routing_available):
+    # Empty trusted lookup directory, with no executable or live command.
+    def resolve(name):
+        return command_runner.resolve_trusted_executable(name, (str(tmp_path),))
+
+    monkeypatch.setattr(command_runner, "_resolve_executable", resolve)
+    if routing_available:
+        monkeypatch.setattr(routing_collector, "get_ip_route", make_source([]))
+
+    snapshot = collect(monkeypatch, include_routing=True)
+    result = snapshot.routing
+
+    if routing_available:
+        assert result.status is S.PARTIAL
+        assert result.value.routes == []
+        assert result.value.hostname is None
+        assert issue_pairs(result) == [("command_not_found", "hostname")]
+    else:
+        assert result.status is S.UNAVAILABLE
+        assert result.value is None
+        assert issue_pairs(result) == [("command_not_found", "hostname"), ("command_not_found", "routes")]
+    for version, code in ((1, "command_unavailable"), (2, "command_not_found")):
+        exported = snapshot_to_dict(snapshot, schema_version=version)["routing"]
+        assert exported["issues"][0]["code"] == code
+        assert exported["issues"][0]["field"] == "hostname"

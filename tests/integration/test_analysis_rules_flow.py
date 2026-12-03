@@ -135,6 +135,7 @@ def test_gateway_measurement_without_replies(monkeypatch):
         Evidence("ping.gateway", "packets_sent", 3, "gateway", "packets"),
         Evidence("ping.gateway", "packets_received", 0, "gateway", "packets"),
         Evidence("ping.gateway", "packet_loss_percent", 100.0, "gateway", "%"),
+        Evidence("ping.gateway", "address_family", 4, "gateway"),
         Evidence("ping.gateway", "icmp_errors", 3, "gateway"),
     )
 
@@ -305,7 +306,7 @@ def test_interface_sections_flow_through_public_analysis(monkeypatch):
     assert report == diagnostic_service.analyze_snapshot(copy.deepcopy(snapshot))
     assert snapshot == original
     runner.assert_not_called()
-    assert report.ruleset_version == "0.8.0"
+    assert report.ruleset_version == "0.9.0"
     assert report.conclusions == ()
     actual = []
     for finding in report.findings:
@@ -396,7 +397,8 @@ def test_routing_collection_flows_through_public_analysis(monkeypatch, route_com
 
 def test_named_loopback_state_and_icmp_loss_have_independent_evidence(monkeypatch):
     ping_runner = Mock(return_value=CommandResult(
-        ["ping"], "3 packets transmitted, 0 received, 100% packet loss, time 2000ms\n", "", 1, 0.0,
+        ["ping"], "PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.\n"
+        "3 packets transmitted, 0 received, 100% packet loss, time 2000ms\n", "", 1, 0.0,
     ))
     monkeypatch.setattr(icmp_collector, "run_command", ping_runner)
     snapshot, runner = collect_interface_sections(monkeypatch, ping_targets=("localhost",))

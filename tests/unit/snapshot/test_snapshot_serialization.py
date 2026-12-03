@@ -625,3 +625,22 @@ def test_export_revalidates_the_optional_system_observation_type():
     with pytest.raises(ValueError) as caught:
         snapshot_to_dict(snapshot)
     assert "SystemInfo" in str(caught.value)
+
+
+@pytest.mark.parametrize("family", [4, 6])
+def test_known_ping_family_is_exported_in_schema_2_only(family):
+    snapshot = make_snapshot(pings=(ping("google.com", address_family=family),))
+
+    assert "address_family" not in snapshot_to_dict(snapshot)["pings"][0]["value"]
+    assert snapshot_to_dict(snapshot, schema_version=2)["pings"][0]["value"]["address_family"] == family
+
+
+@pytest.mark.parametrize("family", [True, "6", 5])
+def test_invalid_ping_family_is_rejected_after_snapshot_construction(family):
+    snapshot = make_snapshot(pings=(ping("google.com"),))
+    snapshot.pings[0].value.address_family = family
+
+    with pytest.raises(ValueError) as caught:
+        snapshot_to_dict(snapshot, schema_version=2)
+
+    assert "ping address_family" in str(caught.value)

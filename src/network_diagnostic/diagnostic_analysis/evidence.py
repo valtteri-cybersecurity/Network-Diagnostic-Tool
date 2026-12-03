@@ -76,6 +76,8 @@ def ping_evidence(result) -> tuple:
     items.append(Evidence(operation_id, "avg_rtt_ms", value.avg_rtt_ms, target, "ms"))
     items.append(Evidence(operation_id, "max_rtt_ms", value.max_rtt_ms, target, "ms"))
     items.append(Evidence(operation_id, "mdev_ms", value.mdev_ms, target, "ms"))
+    if value.address_family is not None:
+        items.append(Evidence(operation_id, "address_family", value.address_family, target))
     items.append(Evidence(operation_id, "icmp_errors", value.icmp_errors, target))
     return tuple(items)
 

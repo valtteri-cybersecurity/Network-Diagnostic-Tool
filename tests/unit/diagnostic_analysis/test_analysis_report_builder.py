@@ -50,7 +50,7 @@ def statuses(report):
 
 
 def test_ruleset_version_is_a_single_constant_separate_from_other_versions():
-    assert RULESET_VERSION == "0.8.0"
+    assert RULESET_VERSION == "0.9.0"
     assert report_builder.RULESET_VERSION is RULESET_VERSION
     assert report_builder.ANALYSIS_RULES is ANALYSIS_RULES
 

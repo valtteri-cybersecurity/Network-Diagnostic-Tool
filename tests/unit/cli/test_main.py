@@ -531,7 +531,7 @@ def test_main_integrates_ping_measurements_analysis_and_report(
     if received == "0":
         assert fields["reachable"] == "False"
         # The fixture reports "+3 errors" (destination unreachable).
-        assert "No replies were received, but 3 ICMP error messages" in fields["reason"]
+        assert "No Echo Replies were received. Ping reported 3 error events" in fields["reason"]
     else:
         assert fields["reachable"] == "True"
         assert "packets were" in fields["reason"]

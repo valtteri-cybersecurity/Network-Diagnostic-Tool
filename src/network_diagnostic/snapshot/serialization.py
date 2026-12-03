@@ -208,8 +208,8 @@ def _socket(item):
     }
 
 
-def _ping(value):
-    return {
+def _ping(value, schema_version):
+    data = {
         "target": _str(value.target, optional=False),
         "execution_status": _enum(value.execution_status),
         "packets_sent": _int(value.packets_sent),
@@ -222,6 +222,9 @@ def _ping(value):
         "reachable": _bool(value.reachable),
         "icmp_errors": _int(value.icmp_errors),
     }
+    if schema_version == 2 and value.address_family is not None:
+        data["address_family"] = _int(value.address_family)
+    return data
 
 
 def _dns_query(value):
@@ -416,7 +419,7 @@ def _value(result, schema_version):
     if operation_id == "interface_statistics":
         return _interface_statistics(value)
     if operation_id.startswith("ping."):
-        return _ping(value)
+        return _ping(value, schema_version)
     if operation_id == "dns.query":
         return _dns_query(value)
     if operation_id == "dns.latency":
