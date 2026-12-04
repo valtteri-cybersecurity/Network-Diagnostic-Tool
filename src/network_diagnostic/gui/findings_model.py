@@ -8,8 +8,19 @@ from network_diagnostic.gui.presentation import enum_text, safe_text
 SEVERITY_ORDER = {Severity.INFO: 0, Severity.WARNING: 1, Severity.ERROR: 2, Severity.CRITICAL: 3}
 
 
+def finding_sort_key(finding) -> tuple:
+    """Prioritize severity, then use stable structured identity fields."""
+    target = finding.target
+    if target is None:
+        target = ""
+    discriminator = finding.discriminator
+    if discriminator is None:
+        discriminator = ""
+    return (-SEVERITY_ORDER[finding.severity], finding.rule_id, target, discriminator, finding.finding_id)
+
+
 class FindingTableModel(QAbstractTableModel):
-    HEADERS = ("Severity", "Rule ID", "Target", "Finding")
+    HEADERS = ("Severity", "Finding", "Target", "Rule ID")
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -20,7 +31,7 @@ class FindingTableModel(QAbstractTableModel):
         if report is None:
             self._findings = ()
         else:
-            self._findings = report.findings
+            self._findings = tuple(sorted(report.findings, key=finding_sort_key))
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()) -> int:
@@ -53,11 +64,11 @@ class FindingTableModel(QAbstractTableModel):
         if index.column() == 0:
             return enum_text(finding.severity)
         if index.column() == 1:
-            return safe_text(finding.rule_id)
+            return safe_text(finding.title)
         if index.column() == 2:
             return safe_text(finding.target)
         if index.column() == 3:
-            return safe_text(finding.title)
+            return safe_text(finding.rule_id)
         return None
 
 

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "network-diagnostic"
-version = "0.1.0"
+version = "1.0.0"
 description = "Linux network diagnostics: ping, DNS, sockets, routing, and interface status."
 readme = "README.md"
 # Minimum 3.11 (oldest security-supported version). Local development uses Python 3.12;

@@ -30,7 +30,7 @@ class SettingsView(ViewPage):
         self.time_budget.setRange(1, 600)
         self.time_budget.setValue(30)
         self.time_budget.setSuffix(" s")
-        self.time_budget.setToolTip("Applied to the shared Diagnostics request; backend enforces the same range")
+        self.time_budget.setToolTip("Applied to the full diagnostic started from Home; backend enforces the same range")
         grid.addWidget(QLabel("Default shared time budget"), 0, 0)
         grid.addWidget(self.time_budget, 0, 1)
         self.diagnostic_card.layout.addLayout(grid)

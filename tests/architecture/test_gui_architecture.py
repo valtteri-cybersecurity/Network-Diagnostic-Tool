@@ -27,7 +27,7 @@ def source_text(relative_name):
     return path.read_text(encoding="utf-8")
 
 
-ALLOWED_STANDARD = {"datetime", "enum", "json", "pathlib", "sys"}
+ALLOWED_STANDARD = {"datetime", "enum", "json", "math", "pathlib", "sys"}
 
 
 def imported_names(source):

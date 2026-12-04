@@ -88,7 +88,9 @@ def test_rows_table_model_validates_indices_roles_and_plain_text(qapp):
 
 def test_finding_table_model_exposes_structured_identity_and_roles(qapp, rich_job_result):
     model = FindingTableModel()
-    model.set_report(rich_job_result.report)
+    reversed_report = SimpleNamespace(findings=tuple(reversed(rich_job_result.report.findings)))
+    model.set_report(reversed_report)
+    assert model._findings[0].severity is Severity.CRITICAL
     parent = model.index(0, 0)
     finding = rich_job_result.report.findings[0]
     assert model.rowCount(parent) == 0
@@ -99,9 +101,9 @@ def test_finding_table_model_exposes_structured_identity_and_roles(qapp, rich_jo
     assert model.data(parent, Qt.UserRole + 1) == finding.key
     assert finding.title in model.data(parent, Qt.ToolTipRole)
     assert model.data(parent) == "Critical"
-    assert model.data(model.index(0, 1)) == finding.rule_id
+    assert model.data(model.index(0, 1)) == finding.title
     assert model.data(model.index(0, 2)) == finding.target
-    assert model.data(model.index(0, 3)) == finding.title
+    assert model.data(model.index(0, 3)) == finding.rule_id
     assert model.data(model.createIndex(0, 8)) is None
     assert model.data(parent, Qt.DecorationRole) is None
     assert model.data(QModelIndex()) is None
@@ -143,8 +145,8 @@ def test_finding_proxy_sorts_by_severity_and_casefolded_text(qapp, rich_job_resu
     informational = model.index(1, 0)
     assert proxy.lessThan(informational, critical) is True
     assert proxy.lessThan(critical, informational) is False
-    left = model.index(0, 1)
-    right = model.index(1, 1)
+    left = model.index(0, 3)
+    right = model.index(1, 3)
     assert proxy.lessThan(right, left) is True
     assert proxy.lessThan(left, right) is False
 

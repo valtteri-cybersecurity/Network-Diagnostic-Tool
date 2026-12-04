@@ -37,6 +37,7 @@ class ApplicationState(QObject):
         self.generation = 0
         self._result = None
         self.closing = False
+        self.exporting = False
 
     @property
     def result(self) -> JobResult | None:

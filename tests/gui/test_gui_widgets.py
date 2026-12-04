@@ -1,11 +1,11 @@
 """Offscreen widget lifecycle and lightweight rendering tests."""
 
-from PySide6.QtCore import QEvent, QRect, QTimerEvent
-from PySide6.QtGui import QHideEvent, QImage, QPainter, QPaintEvent, QShowEvent
+from PySide6.QtCore import QTimerEvent
+from PySide6.QtGui import QHideEvent, QShowEvent
 from PySide6.QtWidgets import QApplication, QPushButton, QVBoxLayout
 
 from network_diagnostic.gui.widgets import (
-    AnimatedBrandLogo, EdgeGlow, EmptyState, NavigationSidebar, NetworkGlobe,
+    BrandLogo, EmptyState, NavigationSidebar, NetworkGlobe,
     ProgressIndicator, add_button_row,
 )
 
@@ -27,36 +27,47 @@ def test_empty_state_progress_and_button_row(qtbot):
     qtbot.addWidget(first)
     qtbot.addWidget(second)
     add_button_row(layout, (first, second))
-    assert layout.count() == 2
+    assert layout.count() == 1
+    assert layout.itemAt(0).layout().count() == 3
 
 
-def test_globe_and_logo_timers_render_and_stop(qtbot):
-    for widget in (NetworkGlobe(), AnimatedBrandLogo()):
-        qtbot.addWidget(widget)
-        with qtbot.waitExposed(widget):
-            widget.show()
-        assert widget._timer_id != 0
-        previous = widget._step
-        widget.timerEvent(QTimerEvent(0))
-        assert widget._step != previous
-        widget.repaint()
-        QApplication.processEvents()
-        widget.hide()
-        assert widget._timer_id == 0
-        widget.hideEvent(QHideEvent())
-        widget.showEvent(QShowEvent())
-        assert widget._timer_id != 0
-        widget.hide()
+def test_globe_rotation_traffic_render_and_timer_lifecycle(qtbot):
+    globe = NetworkGlobe()
+    qtbot.addWidget(globe)
+    with qtbot.waitExposed(globe):
+        globe.show()
+    assert globe._timer_id != 0
+    previous = globe._step
+    globe.timerEvent(QTimerEvent(0))
+    assert globe._step != previous
+    globe.repaint()
+    QApplication.processEvents()
+    assert "simulated traffic" in globe.accessibleDescription()
+    assert "not measured network topology" in globe.accessibleDescription()
+    globe.hide()
+    assert globe._timer_id == 0
+    globe.hideEvent(QHideEvent())
+    globe.showEvent(QShowEvent())
+    assert globe._timer_id != 0
+    globe.hide()
 
 
-def test_navigation_pulse_toggle_and_empty_selection(qtbot):
+def test_static_logo_renders_without_animation(qtbot):
+    logo = BrandLogo()
+    qtbot.addWidget(logo)
+    with qtbot.waitExposed(logo):
+        logo.show()
+    logo.repaint()
+    QApplication.processEvents()
+    assert logo.accessibleDescription() == "Netrivux brand logo"
+    assert not hasattr(logo, "_timer_id")
+
+
+def test_navigation_toggle_and_selection(qtbot):
     sidebar = NavigationSidebar()
     qtbot.addWidget(sidebar)
     with qtbot.waitExposed(sidebar):
         sidebar.show()
-    previous = sidebar._pulse_step
-    sidebar.timerEvent(QTimerEvent(0))
-    assert sidebar._pulse_step != previous
     sidebar.toggle.click()
     assert sidebar.collapsed is True
     sidebar.toggle.click()
@@ -64,30 +75,5 @@ def test_navigation_pulse_toggle_and_empty_selection(qtbot):
     sidebar.group.setExclusive(False)
     for button in sidebar.buttons.values():
         button.setChecked(False)
-    sidebar._apply_active_pulse()
-    sidebar.hide()
-    assert sidebar._pulse_timer_id == 0
-    sidebar.hideEvent(QHideEvent())
-
-
-def test_edge_glow_all_border_segments_and_empty_segment(qtbot):
-    glow = EdgeGlow()
-    glow.resize(400, 300)
-    qtbot.addWidget(glow)
-    with qtbot.waitExposed(glow):
-        glow.show()
-    for step in (0, 90, 180, 270, 359):
-        glow._step = step
-        glow.paintEvent(QPaintEvent(QRect(0, 0, 400, 300)))
-    previous = glow._step
-    glow.timerEvent(QTimerEvent(0))
-    assert glow._step != previous
-    glow.hide()
-    assert glow._timer_id == 0
-    glow.hideEvent(QHideEvent())
-
-    image = QImage(20, 20, QImage.Format_ARGB32)
-    painter = QPainter(image)
-    glow._draw_segment(painter, True, 4, 4, 1)
-    glow._draw_segment(painter, False, 2, 10, 1, True)
-    painter.end()
+    sidebar.setCurrent("analysis")
+    assert sidebar.buttons["analysis"].isChecked()

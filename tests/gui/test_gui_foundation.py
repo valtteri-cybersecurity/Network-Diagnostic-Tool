@@ -25,7 +25,6 @@ def test_application_startup_theme_and_local_resources(qtbot):
     assert load_theme().count("#39FF14") >= 1
     assert resource_path("neon_dark.qss").endswith("neon_dark.qss")
     assert window.sidebar.buttons["home"].isChecked()
-    assert window.views["home"].hero.logo._timer_id != 0
     assert window.views["home"].hero.globe._timer_id != 0
     assert window.views["home"].hero.globe.accessibleDescription().startswith("Slow visual decoration")
 
@@ -65,7 +64,9 @@ def test_home_reference_structure_and_initial_empty_state(qtbot, main_window):
     assert home.latest_status.text() == "No diagnostics run yet"
     assert "No automatic fixes or health score." in home.findings_note.text()
     assert home.run_button.isEnabled()
-    assert not home.export_button.isEnabled()
+    assert home.run_button.text() == "▶  Run full diagnostic"
+    assert not home.cancel_button.isEnabled()
+    assert not hasattr(home, "export_button")
     for metric in home.system_metrics.values():
         assert metric.value.text() == "—"
 
@@ -104,13 +105,11 @@ def test_compact_navigation_and_settings_are_not_sensitive(qtbot, main_window, f
     assert main_window.sidebar.buttons["home"].text() == "Home"
 
 
-def test_decorative_globe_and_logo_animations_stop_when_hidden(qtbot, main_window):
+def test_decorative_globe_animation_stops_when_hidden(qtbot, main_window):
     home = main_window.views["home"]
     with qtbot.waitExposed(main_window):
         main_window.show()
-    assert home.hero.logo._timer_id != 0
     assert home.hero.globe._timer_id != 0
-    assert main_window.sidebar._pulse_timer_id != 0
     main_window.views["settings"].decorative_globe.setChecked(False)
     QApplication.processEvents()
     assert home.hero.globe.isHidden()
@@ -131,20 +130,24 @@ def test_navigation_has_keyboard_focus_and_visible_state(qtbot, main_window):
     assert "QPushButton:focus" in load_theme()
 
 
-def test_diagnostics_options_are_backend_contract_shaped(qtbot, main_window):
-    diagnostics = main_window.views["diagnostics"]
-    options = diagnostics.options()
-    assert 1 <= options["time_budget"] <= 600
+def test_full_and_local_diagnostic_options_are_backend_contract_shaped(qtbot, main_window):
+    from network_diagnostic.gui.views.diagnostics import comprehensive_options, local_diagnostic_options
+
+    options = comprehensive_options(45)
+    assert options["time_budget"] == 45
     assert len(options["ping_targets"]) <= 4
     assert len(options["address_hostnames"]) <= 4
-    assert type(options["include_routing"]) is bool
-    diagnostics.use_local_only_preset()
-    options = diagnostics.options()
+    for name, value in options.items():
+        if name.startswith("include_"):
+            assert value is True
+    options = local_diagnostic_options(30)
     assert options["ping_targets"] == ()
     assert options["address_hostnames"] == ()
     assert options["include_dns_query"] is False
     assert options["include_dns_latency"] is False
     assert options["include_local_addresses"] is True
+    assert not hasattr(main_window.views["diagnostics"], "run_button")
+    assert not hasattr(main_window.views["diagnostics"], "ping_checks")
 
 
 def test_state_publish_rejects_stale_generation(app_state, job_result):

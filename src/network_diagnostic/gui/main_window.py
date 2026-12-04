@@ -10,14 +10,14 @@ from network_diagnostic.gui.controller import DiagnosticController
 from network_diagnostic.gui.resources import icon
 from network_diagnostic.gui.state import ApplicationState
 from network_diagnostic.gui.views.analysis import AnalysisView
-from network_diagnostic.gui.views.diagnostics import DiagnosticsView
+from network_diagnostic.gui.views.diagnostics import DiagnosticsView, comprehensive_options
 from network_diagnostic.gui.views.home import HomeView
 from network_diagnostic.gui.views.misc import AboutView, SettingsView
 from network_diagnostic.gui.views.network import (
     DnsView, InterfacesView, NetworkToolsView, RoutingView, SecurityCenterView,
 )
 from network_diagnostic.gui.views.reports import ReportsView
-from network_diagnostic.gui.widgets import EdgeGlow, NavigationSidebar, StatusBadge
+from network_diagnostic.gui.widgets import NavigationSidebar, StatusBadge
 
 
 class MainWindow(QMainWindow):
@@ -73,9 +73,6 @@ class MainWindow(QMainWindow):
         right_layout.addWidget(self.stack, 1)
         root.addWidget(right, 1)
         self.setCentralWidget(central)
-        self.edge_glow = EdgeGlow(self)
-        self.edge_glow.setGeometry(0, 0, self.width(), self.height())
-        self.edge_glow.raise_()
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("Ready. No diagnostics have been started.")
 
@@ -115,9 +112,8 @@ class MainWindow(QMainWindow):
         diagnostics = self.views["diagnostics"]
         tools = self.views["tools"]
         home.run_requested.connect(self._run_configured_diagnostics)
+        home.cancel_requested.connect(self.controller.cancel)
         home.navigate_requested.connect(self.navigate)
-        home.export_requested.connect(self.export_current_report)
-        diagnostics.run_requested.connect(self._start_diagnostics)
         diagnostics.cancel_requested.connect(self.controller.cancel)
         tools.run_requested.connect(self._start_diagnostics)
         tools.cancel_requested.connect(self.controller.cancel)
@@ -139,7 +135,6 @@ class MainWindow(QMainWindow):
         settings_view.decorative_globe.setChecked(decorative)
         self.sidebar.set_collapsed(collapsed)
         self.views["home"].hero.globe.setVisible(decorative)
-        self.views["diagnostics"].time_budget.setValue(budget)
 
     def navigate(self, key: str) -> None:
         if key not in self.views or self._closing:
@@ -151,7 +146,8 @@ class MainWindow(QMainWindow):
         self.views[key].setFocus(Qt.OtherFocusReason)
 
     def _run_configured_diagnostics(self) -> None:
-        self._start_diagnostics(self.views["diagnostics"].options())
+        budget = self.views["settings"].time_budget.value()
+        self._start_diagnostics(comprehensive_options(budget))
 
     def _start_diagnostics(self, options: dict) -> None:
         started = self.controller.start(**options)
@@ -177,9 +173,12 @@ class MainWindow(QMainWindow):
         for view in self.views.values():
             view.refresh()
         self._state_updated()
+        if not self._closing and not self.controller.exporting:
+            message = "Diagnostic result updated: " + self.state.run_state.value.replace("_", " ") + "."
+            self.statusBar().showMessage(message)
 
     def export_current_report(self) -> None:
-        if self.state.result is None or self.state.active or self._closing:
+        if self.state.result is None or self.state.active or self._closing or self.controller.exporting:
             self.statusBar().showMessage("No completed in-memory result is available for export.")
             return
         warning = QMessageBox(self)
@@ -213,7 +212,6 @@ class MainWindow(QMainWindow):
         self._state_updated()
 
     def _budget_changed(self, value: int) -> None:
-        self.views["diagnostics"].time_budget.setValue(value)
         self.settings.setValue("diagnostics/time_budget", value)
 
     def _sidebar_changed(self, collapsed: bool) -> None:
@@ -223,10 +221,6 @@ class MainWindow(QMainWindow):
     def _decoration_changed(self, visible: bool) -> None:
         self.views["home"].hero.globe.setVisible(visible)
         self.settings.setValue("ui/decorative_globe", visible)
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self.edge_glow.setGeometry(0, 0, event.size().width(), event.size().height())
 
     def closeEvent(self, event) -> None:
         if self._close_allowed:

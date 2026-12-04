@@ -115,18 +115,21 @@ class DiagnosticController(QObject):
         worker.signals.succeeded.connect(self._export_succeeded)
         worker.signals.failed.connect(self._export_failed)
         self._exporting = True
+        self.state.exporting = True
         self.state.run_changed.emit()
         self._pool.start(worker)
         return True
 
     def _export_succeeded(self) -> None:
         self._exporting = False
+        self.state.exporting = False
         self.export_finished.emit(True, "")
         self.state.run_changed.emit()
         self._check_closed()
 
     def _export_failed(self, code: str) -> None:
         self._exporting = False
+        self.state.exporting = False
         self.export_finished.emit(False, code)
         self.state.run_changed.emit()
         self._check_closed()

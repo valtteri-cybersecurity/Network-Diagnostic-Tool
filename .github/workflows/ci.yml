@@ -24,6 +24,8 @@ env:
   PRIMARY_PYTHON: "3.12"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PIP_NO_INPUT: "1"
+  QT_QPA_PLATFORM: "offscreen"
+  LIBGL_ALWAYS_SOFTWARE: "1"
 
 defaults:
   run:
@@ -51,6 +53,11 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: requirements-*.txt
+
+      - name: Install headless Qt runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libegl1 libgl1 libxkbcommon0
 
       - name: Install test dependencies and the package
         run: |
@@ -107,6 +114,11 @@ jobs:
           python-version: ${{ env.PRIMARY_PYTHON }}
           cache: pip
           cache-dependency-path: requirements-*.txt
+
+      - name: Install headless Qt runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libegl1 libgl1 libxkbcommon0
 
       - name: Install test dependencies and the package
         run: |
@@ -168,6 +180,11 @@ jobs:
           cache-dependency-path: |
             requirements-*.txt
             pyproject.toml
+
+      - name: Install headless Qt runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libegl1 libgl1 libxkbcommon0
 
       - name: Build wheel from the locked environment
         run: |

@@ -8,12 +8,12 @@ from PySide6.QtWidgets import QMessageBox
 from network_diagnostic.common.exceptions import ValidationError
 from network_diagnostic.diagnostic_jobs import JobState, JobResult
 from network_diagnostic.gui.state import RunState
+from network_diagnostic.gui.views.diagnostics import local_diagnostic_options
 
 
 def local_options(window):
-    diagnostics = window.views["diagnostics"]
-    diagnostics.use_local_only_preset()
-    return diagnostics.options()
+    budget = window.views["settings"].time_budget.value()
+    return local_diagnostic_options(budget)
 
 
 def start_local_run(window):
@@ -63,7 +63,7 @@ def test_overlapping_runs_are_rejected(qtbot, main_window):
 def test_cancellation_is_cooperative_and_discards_result(qtbot, main_window, job_result):
     assert start_local_run(main_window) is True
     fake_job = main_window.controller.job
-    assert main_window.controller.cancel() is True
+    main_window.views["home"].cancel_button.click()
     assert fake_job.cancel_called is True
     assert main_window.state.phase == "cancelling"
     assert main_window.views["diagnostics"].cancel_button.isEnabled() is True

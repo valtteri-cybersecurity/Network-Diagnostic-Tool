@@ -26,6 +26,7 @@ def test_network_tool_modes_emit_only_backend_shaped_requests(qtbot, app_state):
     qtbot.addWidget(view)
     requests = []
     view.run_requested.connect(requests.append)
+    view.dns_hostname.setText("one.example")
     view.hostnames.setText("one.example, , two.example")
     for index in range(view.operation.count()):
         view.operation.setCurrentIndex(index)
@@ -36,7 +37,7 @@ def test_network_tool_modes_emit_only_backend_shaped_requests(qtbot, app_state):
             assert options["ping_targets"] == (view.ping_target.currentData(),)
         elif index == 1:
             assert options["include_dns_query"] is True
-            assert options["dns_hostname"] == "one.example, , two.example"
+            assert options["dns_hostname"] == "one.example"
         elif index == 2:
             assert options["include_dns_latency"] is True
         elif index == 3:
@@ -52,10 +53,21 @@ def test_rich_report_updates_analysis_reports_home_and_security(qtbot, main_wind
     publish_view_result(main_window, rich_job_result)
     analysis = main_window.views["analysis"]
     analysis.severity.setCurrentIndex(1)
+    analysis.severity.setCurrentIndex(0)
     analysis.search.clear()
     analysis.table.selectRow(0)
     detail = analysis.detail.toPlainText()
     assert "FindingKey.rule_id: SEC_001" in detail
+    assert "Highest severity is shown first" in analysis.overview.text()
+    assert "OBSERVED MEANING" in analysis.finding_summary.toPlainText()
+    assert "EVIDENCE-BOUNDED NEXT STEPS" in analysis.finding_summary.toPlainText()
+    assert "Synthetic possible cause" in analysis.finding_summary.toPlainText()
+    assert analysis.detail.isHidden()
+    analysis.details_toggle.setChecked(True)
+    assert not analysis.detail.isHidden()
+    assert analysis.details_toggle.text() == "Hide technical details"
+    analysis.details_toggle.setChecked(False)
+    assert analysis.detail.isHidden()
     assert "Evaluation status: Matched" in detail
     assert "port" in detail
     assert "tcp:127.0.0.1:22" in detail
@@ -71,8 +83,39 @@ def test_rich_report_updates_analysis_reports_home_and_security(qtbot, main_wind
     assert "Limitations: Synthetic correlation limitation" in preview
     assert "Synthetic report limitation" in preview
     assert "Formed correlations: 1" in main_window.views["home"].correlation_label.text()
+    home = main_window.views["home"]
+    assert home.network_metrics["Local addresses"].value.text() == "3"
+    assert home.network_metrics["Link records"].value.text() == "1"
+    assert home.network_metrics["Listening sockets"].value.text() == "1"
+    assert home.network_metrics["DNS answers"].value.text() == "2"
     assert main_window.views["security"].finding_model.rowCount() == 1
     assert main_window.views["about"].identity.values["Analysis ruleset"].text() == "0.9.0"
+    assert main_window.statusBar().currentMessage() == "Diagnostic result updated: completed."
+
+    from network_diagnostic.diagnostic_analysis.models import EvaluationStatus
+
+    finding = rich_job_result.report.findings[0]
+    limited_evaluation = SimpleNamespace(status=EvaluationStatus.INSUFFICIENT_DATA)
+    next_steps = analysis._next_steps(finding, limited_evaluation)
+    assert "Resolve the reported collection limitation" in next_steps
+    assert "CORR_TEST" in next_steps
+
+
+def test_analysis_selection_and_filter_messages_survive_refresh(qtbot, main_window, rich_job_result):
+    publish_view_result(main_window, rich_job_result)
+    analysis = main_window.views["analysis"]
+    analysis.table.selectRow(1)
+    selected_key = analysis._selected_key
+    assert selected_key == rich_job_result.report.findings[1].key
+    main_window.navigate("home")
+    main_window.navigate("analysis")
+    assert analysis._selected_key == selected_key
+    assert "preserved" in analysis.empty_note.text()
+
+    analysis.search.setText("no-matching-finding")
+    assert analysis.proxy.rowCount() == 0
+    assert "No findings match the active filters" in analysis.empty_note.text()
+    assert "Only findings matching the active filters" in analysis.overview.text()
 
 
 def test_analysis_selection_empty_unknown_and_missing_evaluation(qtbot, main_window, rich_job_result, monkeypatch):
@@ -119,7 +162,7 @@ def test_network_views_render_failed_measurements_and_missing_families(
     snapshot.dns_addresses = (
         SimpleNamespace(
             operation_id="dns.addresses:example.com", target="example.com",
-            status=CollectionStatus.COMPLETED, value=family_free_value, issues=(),
+            status=CollectionStatus.COMPLETED, value=family_free_value, issues=(), duration_seconds=0.0,
         ),
         result_factory(
             "dns.addresses:failed.example", CollectionStatus.FAILED, issues=("measurement_failed",),
@@ -144,28 +187,44 @@ def test_interfaces_empty_addresses_missing_counters_and_routes(qtbot, main_wind
     result = SimpleNamespace(snapshot=snapshot, report=rich_job_result.report)
     publish_view_result(main_window, result)
     interfaces = main_window.views["interfaces"]
-    assert interfaces.address_model.rowCount() == 5
-    last_address = interfaces.address_model.index(4, 3)
+    assert interfaces.address_model.rowCount() == 4
+    last_address = interfaces.address_model.index(3, 3)
     assert interfaces.address_model.data(last_address) == "No addresses observed"
     statistics_text = interfaces.statistics_model.data(interfaces.statistics_model.index(0, 5))
     assert statistics_text == "Not reported"
     assert main_window.views["routing"].model.rowCount() == 0
 
 
-def test_home_report_and_optional_observation_fallbacks(qtbot, main_window, snapshot, result_factory):
+def test_home_report_and_optional_observation_fallbacks(qtbot, snapshot, result_factory):
+    from network_diagnostic.gui.state import ApplicationState
+    from network_diagnostic.gui.views.home import HomeView
+
     snapshot.system_info = None
+    snapshot.local_addresses = None
+    snapshot.interface_statistics = None
+    snapshot.dns_addresses = ()
+    snapshot.listening_sockets = result_factory(
+        "listening_sockets", CollectionStatus.FAILED, issues=("measurement_failed",),
+    )
     snapshot.routing = result_factory("routing", CollectionStatus.FAILED, issues=("measurement_failed",))
     snapshot.interfaces = result_factory("interfaces", CollectionStatus.FAILED, issues=("measurement_failed",))
     snapshot.dns_configuration.value.nameservers = None
+    state = ApplicationState()
+    state.generation = 1
     result = SimpleNamespace(snapshot=snapshot, report=None)
-    publish_view_result(main_window, result)
-    home = main_window.views["home"]
+    state.publish(1, RunState.COMPLETED, result=result)
+    home = HomeView(state)
+    qtbot.addWidget(home)
     assert home.status_values.values["Analysis"].text() == "Not available"
     assert home.latest_values.values["Ruleset version"].text() == "—"
     assert home.system_metrics["OS"].value.text() == "Not collected"
     assert home.network_metrics["Host"].value.text() == "Not available"
     assert home.network_metrics["Gateway"].value.text() == "Not available"
-    assert home.network_metrics["DNS Servers"].value.text() == "—"
+    assert home.network_metrics["DNS Servers"].value.text() == "Not collected"
+    assert home.network_metrics["Local addresses"].value.text() == "Not collected"
+    assert home.network_metrics["Link records"].value.text() == "Not available"
+    assert home.network_metrics["Listening sockets"].value.text() == "Not available"
+    assert home.network_metrics["DNS answers"].value.text() == "0"
 
 
 def test_home_interface_state_variants_and_direct_diagnostics_start(qtbot, main_window, job_result):
@@ -173,9 +232,7 @@ def test_home_interface_state_variants_and_direct_diagnostics_start(qtbot, main_
     snapshot.interfaces.value.append(NetworkInterface("down0", "ethernet", "disconnected", None))
     snapshot.interfaces.value.append(NetworkInterface("unknown0", "ethernet", None, None))
     publish_view_result(main_window, job_result)
-    diagnostics = main_window.views["diagnostics"]
-    diagnostics.use_local_only_preset()
-    diagnostics.run_button.click()
+    main_window.views["home"].run_button.click()
     assert main_window.controller.job.start_options
     main_window.controller.job.finish(JobState.CANCELLED)
     main_window.controller.poll()

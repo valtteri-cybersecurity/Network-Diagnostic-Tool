@@ -440,7 +440,10 @@ def test_console_script_and_module_entry_use_the_same_run_function():
         if entry.group == "console_scripts":
             scripts[entry.name] = entry.value
 
-    assert scripts == {"network-diagnostic": "network_diagnostic.cli.main:run"}
+    assert scripts == {
+        "network-diagnostic": "network_diagnostic.cli.main:run",
+        "netrivux": "network_diagnostic.gui.launcher:run",
+    }
     assert module_entry.run is main.run
 
 

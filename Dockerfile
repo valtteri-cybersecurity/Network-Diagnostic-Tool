@@ -9,13 +9,18 @@ RUN apt-get update && \
         bind9-dnsutils \
         libc-bin \
         hostname \
-        network-manager && \
+        network-manager \
+        libegl1 \
+        libgl1 \
+        libxkbcommon0 && \
     rm -rf /var/lib/apt/lists/*
 RUN python3 -m venv /opt/venv
 
 ENV PATH="/opt/venv/bin:${PATH}" \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_NO_INPUT=1
+    PIP_NO_INPUT=1 \
+    QT_QPA_PLATFORM=offscreen \
+    LIBGL_ALWAYS_SOFTWARE=1
 
 WORKDIR /app
 

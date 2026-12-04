@@ -51,7 +51,7 @@ def test_default_window_repairs_invalid_budget(qtbot, fake_settings):
     fake_settings.values["ui/decorative_globe"] = False
     window = MainWindow()
     qtbot.addWidget(window)
-    assert window.views["diagnostics"].time_budget.value() == 30
+    assert window.views["settings"].time_budget.value() == 30
     assert window.sidebar.collapsed is True
     assert window.views["home"].hero.globe.isHidden()
     assert window.controller.parent() is window
@@ -74,9 +74,11 @@ def test_navigation_rejects_unknown_or_closing_and_quick_buttons_work(qtbot, mai
 
 
 def test_home_run_action_and_failed_start_update_window(qtbot, main_window):
-    main_window.views["diagnostics"].use_local_only_preset()
+    from network_diagnostic.gui.views.diagnostics import comprehensive_options
+
     main_window.views["home"].run_button.click()
-    assert main_window.controller.job.start_options
+    expected = comprehensive_options(main_window.views["settings"].time_budget.value())
+    assert main_window.controller.job.start_options == [expected]
     assert main_window.state.run_state is RunState.RUNNING
     main_window.controller.job.finish(JobState.CANCELLED)
     main_window.controller.poll()
@@ -113,7 +115,7 @@ def test_export_failure_and_budget_setting_are_visible(qtbot, main_window):
     main_window._export_finished(False, "export_open_failed")
     assert "export_open_failed" in main_window.statusBar().currentMessage()
     main_window.views["settings"].time_budget.setValue(45)
-    assert main_window.views["diagnostics"].time_budget.value() == 45
+    assert main_window.views["settings"].time_budget.value() == 45
     assert main_window.settings.values["diagnostics/time_budget"] == 45
 
 
@@ -135,6 +137,33 @@ def test_about_version_fallback(qtbot, monkeypatch):
 
     monkeypatch.setattr(misc, "version", Mock(side_effect=PackageNotFoundError("missing")))
     assert misc.software_version() == "Unknown (package metadata unavailable)"
+
+
+def test_close_waits_for_export_and_export_disables_conflicting_actions(qtbot, main_window, job_result, monkeypatch):
+    from network_diagnostic.gui import main_window as main_window_module
+
+    main_window.state.generation = 1
+    main_window.state.publish(1, RunState.COMPLETED, result=job_result)
+    main_window.controller._exporting = True
+    main_window.state.exporting = True
+    main_window.state.run_changed.emit()
+    assert not main_window.views["reports"].export_button.isEnabled()
+    assert not main_window.views["home"].run_button.isEnabled()
+    assert not main_window.views["tools"].run_button.isEnabled()
+
+    def accept_close(*arguments):
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(main_window_module.QMessageBox, "question", staticmethod(accept_close))
+    event = QCloseEvent()
+    main_window.closeEvent(event)
+    QApplication.processEvents()
+    assert main_window._closing is True
+    assert main_window._close_allowed is False
+    main_window.controller.job.finish(JobState.COMPLETED)
+    main_window.controller._export_succeeded()
+    assert main_window.state.exporting is False
+    assert main_window._close_allowed is True
 
 
 def test_controller_with_existing_parent_is_not_reparented(qtbot, app_state, fake_settings):

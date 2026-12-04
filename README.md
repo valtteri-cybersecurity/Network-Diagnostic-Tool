@@ -36,14 +36,14 @@ The application is designed with security and reliability in mind:
 - Standard Linux networking utilities: `ping` (iputils), `ip` and `ss` (iproute2), `dig`, `getent` and `hostname`
 - NetworkManager (`nmcli`) for interface status; without it that section is reported as unavailable
 
-The application has no external Python runtime dependencies.
+The diagnostic engine and CLI have no external Python runtime dependencies. The optional Netrivux GUI uses PySide6 Essentials and the Qt runtime libraries listed above.
 
 ## Installation
 
 Install the required system packages on Debian or Ubuntu:
 
 ```bash
-sudo apt install python3 python3-venv iputils-ping iproute2 network-manager dnsutils libc-bin hostname
+sudo apt install python3 python3-venv iputils-ping iproute2 network-manager dnsutils libc-bin hostname libegl1 libgl1 libxkbcommon0
 ```
 
 Clone and install the project:
@@ -63,11 +63,31 @@ been verified on a live RHEL-family installation.
 
 ## Usage
 
-Start the current command-line interface:
+Start the command-line interface:
 
 ```bash
 network-diagnostic
 ```
+
+### Netrivux GUI
+
+Install the optional GUI extra in the same virtual environment:
+
+```bash
+python -m pip install '.[gui]'
+```
+
+Start Netrivux with either supported entry point:
+
+```bash
+netrivux
+# or
+python -m network_diagnostic.gui
+```
+
+The GUI supports Linux Wayland and X11 through Qt's normal platform selection and does not require root privileges. Home starts the full diagnostic only after an explicit user action. Individual ping and DNS tools are in **Network Tools**, collection status is in **Diagnostics**, findings are prioritized in **Analysis**, and JSON export is in **Reports**. No raw diagnostics are saved automatically.
+
+For a headless development or CI environment, install `libegl1`, `libgl1` and `libxkbcommon0` and run the tests with `QT_QPA_PLATFORM=offscreen` (and `LIBGL_ALWAYS_SOFTWARE=1` where software rendering is required).
 
 ## Architecture
 
@@ -329,14 +349,14 @@ The project is under active development.
 - Diagnostic analysis engine and correlation — Implemented for the scope above (ruleset 0.9.0)
 - Repair recommendations — Planned
 - Analysis report export — Implemented (schema 1)
-- Graphical user interface — Planned
-- Version 1.0 release — Planned
+- Netrivux graphical user interface — Implemented
+- Netrivux 1.0 — Implemented
 
 ## Roadmap
 
 1. Complete the diagnostic analysis engine.
 2. Expand evidence-based problem identification.
-3. Develop a graphical user interface.
+3. Netrivux 1.0 final acceptance — Completed.
 4. Improve compatibility across Linux distributions.
 5. Prepare the first stable release.
 

@@ -1,7 +1,9 @@
 """Reusable plain-text Qt widgets and static Netrivux visual components."""
 
+from math import cos, radians, sin
+
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton,
@@ -164,15 +166,23 @@ class EmptyState(Card):
 
 
 class NetworkGlobe(QWidget):
-    """Decorative animated globe, explicitly not a measured network topology."""
+    """Slow decorative rotating globe with simulated traffic, never measured data."""
+
+    LAND_POINTS = (
+        (-125, 42), (-105, 28), (-92, 12), (-76, -12), (-62, -28),
+        (-38, 52), (-18, 38), (-8, 12), (12, 4), (25, -20),
+        (42, 48), (62, 32), (82, 22), (105, 42), (128, 8), (142, -24),
+    )
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setMinimumSize(260, 150)
         self._timer_id = 0
         self._step = 0
-        self.setAccessibleName("Decorative animated network globe")
-        self.setAccessibleDescription("Slow visual decoration only; not measured network topology.")
+        self.setAccessibleName("Decorative rotating network globe")
+        self.setAccessibleDescription(
+            "Slow visual decoration with simulated traffic; not measured network topology or network activity."
+        )
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -187,128 +197,87 @@ class NetworkGlobe(QWidget):
             self._timer_id = 0
 
     def timerEvent(self, event) -> None:
-        self._step = (self._step + 1) % 360
+        self._step = (self._step + 1) % 720
         self.update()
         super().timerEvent(event)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        width = self.width()
-        height = self.height()
-        radius = min(width * 0.42, height * 0.88)
-        center_x = width * 0.55
-        center_y = height * 1.02
+        radius = min(self.width() * 0.34, self.height() * 0.43)
+        center_x = self.width() * 0.5
+        center_y = self.height() * 0.5
+        rotation = radians(self._step * 0.5)
         globe = QRectF(center_x - radius, center_y - radius, radius * 2, radius * 2)
-        painter.setPen(QPen(QColor(0, 217, 111, 180), 1.4))
-        painter.setBrush(QColor(0, 217, 111, 12))
+
+        sphere = QRadialGradient(center_x - radius * 0.35, center_y - radius * 0.4, radius * 1.8)
+        sphere.setColorAt(0.0, QColor(24, 86, 45))
+        sphere.setColorAt(0.55, QColor(8, 38, 22))
+        sphere.setColorAt(1.0, QColor(3, 15, 9))
+        painter.setPen(QPen(QColor(57, 255, 20, 190), 1.2))
+        painter.setBrush(sphere)
         painter.drawEllipse(globe)
-        painter.setPen(QPen(QColor(57, 255, 20, 80), 0.8))
-        for fraction in (0.25, 0.5, 0.75):
-            inset = radius * fraction * 0.55
-            painter.drawEllipse(globe.adjusted(inset, 0, -inset, 0))
-        for fraction in (0.28, 0.52, 0.74):
-            y = globe.top() + globe.height() * fraction
-            line_height = radius * 0.20
-            painter.drawEllipse(QRectF(globe.left(), y - line_height / 2, globe.width(), line_height))
+
+        painter.save()
+        clip_path = QPainterPath()
+        clip_path.addEllipse(globe)
+        painter.setClipPath(clip_path)
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor(0, 217, 111, 190), 1.2))
-        sweep = (self._step * 16) % 5760
-        painter.drawArc(globe, sweep, 480)
-        painter.setPen(QPen(QColor(57, 255, 20, 90), 0.8))
-        painter.drawArc(globe, (sweep + 960) % 5760, 480)
-        nodes = ((0.23, 0.29), (0.41, 0.19), (0.62, 0.26), (0.75, 0.43), (0.48, 0.48), (0.29, 0.60), (0.61, 0.66))
-        points = []
-        for index, position in enumerate(nodes):
-            x_fraction, y_fraction = position
-            x = globe.left() + globe.width() * x_fraction
-            y = globe.top() + globe.height() * y_fraction
-            points.append((x, y))
-            phase = (self._step + index * 24) % 360
-            radius_offset = 2.0 + 1.6 * ((phase / 360.0) * 2 - 1)
-            alpha = 150 + int(70 * ((phase / 360.0) * 2 - 1))
-            painter.setBrush(QColor(57, 255, 20, alpha))
-            painter.setPen(QPen(QColor(228, 237, 230, 180), 1))
-            painter.drawEllipse(QRectF(x - radius_offset, y - radius_offset, radius_offset * 2, radius_offset * 2))
-        painter.setPen(QPen(QColor(57, 255, 20, 110), 1))
-        painter.setBrush(Qt.NoBrush)
-        dash = self._step % 24
-        pen = QPen(QColor(57, 255, 20, 110), 1)
-        pen.setDashPattern((2, 2))
-        pen.setDashOffset(dash)
-        painter.setPen(pen)
-        for first, second in ((0, 2), (2, 3), (0, 4), (4, 3), (1, 4), (4, 6), (5, 6)):
-            start = points[first]
-            end = points[second]
-            path = QPainterPath(QPointF(start[0], start[1]))
-            control_x = (start[0] + end[0]) / 2
-            control_y = min(start[1], end[1]) - 24
-            path.quadTo(control_x, control_y, end[0], end[1])
-            painter.drawPath(path)
+        painter.setPen(QPen(QColor(0, 217, 111, 70), 0.65))
+        for fraction in (-0.66, -0.33, 0.0, 0.33, 0.66):
+            y = center_y + radius * fraction
+            painter.drawLine(QPointF(center_x - radius, y), QPointF(center_x + radius, y))
+        for offset in (0, 60, 120):
+            angle = rotation + radians(offset)
+            meridian_width = abs(cos(angle)) * radius
+            meridian = QRectF(center_x - meridian_width, center_y - radius, meridian_width * 2, radius * 2)
+            painter.drawEllipse(meridian)
+        painter.restore()
+
+        for longitude, latitude in self.LAND_POINTS:
+            lon = radians(longitude) + rotation
+            lat = radians(latitude)
+            visibility = cos(lat) * cos(lon)
+            if visibility <= 0:
+                continue
+            x = center_x + radius * cos(lat) * sin(lon)
+            y = center_y - radius * sin(lat)
+            point_size = 2.0 + visibility * 2.2
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(57, 255, 20, 90 + int(visibility * 120)))
+            painter.drawEllipse(QRectF(x - point_size / 2, y - point_size / 2, point_size, point_size))
+
+        painter.setPen(Qt.NoPen)
+        for index in range(6):
+            angle = rotation + radians(index * 60)
+            for trail in range(4):
+                trail_angle = angle - trail * 0.055
+                x = center_x + radius * 1.16 * cos(trail_angle)
+                y = center_y + radius * 0.72 * sin(trail_angle)
+                size = 4.2 - trail * 0.65
+                alpha = 220 - trail * 45
+                painter.setBrush(QColor(57, 255, 20, alpha))
+                painter.drawEllipse(QRectF(x - size / 2, y - size / 2, size, size))
+
         painter.end()
         super().paintEvent(event)
 
 
-class AnimatedBrandLogo(QWidget):
-    """Scalable local-vector Netrivux logo with a slow N-symbol shimmer."""
+class BrandLogo(QWidget):
+    """Scalable static Netrivux SVG logo."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._timer_id = 0
-        self._step = 0
         self._renderer = QSvgRenderer(resource_path("icons/netrivux-logo.svg"))
         self.setFixedSize(520, 121)
         self.setAccessibleName("Netrivux logo")
-        self.setAccessibleDescription("Netrivux brand logo with a decorative green N shimmer")
-
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        if self._timer_id == 0:
-            self._timer_id = self.startTimer(250)
-        self.update()
-
-    def hideEvent(self, event) -> None:
-        super().hideEvent(event)
-        if self._timer_id != 0:
-            self.killTimer(self._timer_id)
-            self._timer_id = 0
-
-    def timerEvent(self, event) -> None:
-        self._step = (self._step + 1) % 180
-        self.update()
-        super().timerEvent(event)
-
-    def _symbol_path(self) -> QPainterPath:
-        scale = self.height() / 130.0
-        path = QPainterPath(QPointF(8 * scale, 96 * scale))
-        points = (
-            (42, 20), (67, 83), (91, 13), (116, 88), (146, 28),
-            (124, 105), (93, 105), (68, 54), (49, 105), (8, 96),
-        )
-        for x, y in points:
-            path.lineTo(x * scale, y * scale)
-        path.closeSubpath()
-        return path
+        self.setAccessibleDescription("Netrivux brand logo")
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         bounds = QRectF(0, 0, self.width(), self.height())
         self._renderer.render(painter, bounds)
-
-        path = self._symbol_path()
-        painter.save()
-        painter.setClipPath(path)
-        sweep_scale = self.height() / 130.0
-        band_x = -40 + (self._step / 180.0) * (self.width() / sweep_scale + 90)
-        shimmer = QLinearGradient((band_x - 34) * sweep_scale, 0, (band_x + 34) * sweep_scale, self.height())
-        shimmer.setColorAt(0.0, QColor(255, 255, 255, 0))
-        shimmer.setColorAt(0.5, QColor(233, 255, 226, 150))
-        shimmer.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(shimmer)
-        painter.drawRect(self.rect())
-        painter.restore()
         painter.end()
         super().paintEvent(event)
 
@@ -322,7 +291,7 @@ class HeroBanner(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(24, 12, 12, 12)
         text_column = QVBoxLayout()
-        self.logo = AnimatedBrandLogo()
+        self.logo = BrandLogo()
         self.logo.setToolTip("Netrivux — Network Diagnostics & Analysis")
         subtitle = QLabel("N E T W O R K   D I A G N O S T I C S   &   A N A L Y S I S")
         subtitle.setObjectName("HeroSubtitle")
@@ -376,8 +345,6 @@ class NavigationSidebar(QFrame):
         super().__init__(parent)
         self.setObjectName("Sidebar")
         self.collapsed = False
-        self._pulse_timer_id = 0
-        self._pulse_step = 0
         self.layout = QVBoxLayout(self)
         self.layout.setContentsMargins(9, 14, 9, 12)
         self.layout.setSpacing(5)
@@ -416,33 +383,6 @@ class NavigationSidebar(QFrame):
         self.setCurrent("home")
         self._update_width()
 
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        if self._pulse_timer_id == 0:
-            self._pulse_timer_id = self.startTimer(250)
-        self._apply_active_pulse()
-
-    def hideEvent(self, event) -> None:
-        super().hideEvent(event)
-        if self._pulse_timer_id != 0:
-            self.killTimer(self._pulse_timer_id)
-            self._pulse_timer_id = 0
-
-    def timerEvent(self, event) -> None:
-        self._pulse_step = (self._pulse_step + 1) % 4
-        self._apply_active_pulse()
-        super().timerEvent(event)
-
-    def _apply_active_pulse(self) -> None:
-        button = self.group.checkedButton()
-        if button is None:
-            return
-        phase = self._pulse_step % 4
-        button.setProperty("pulse", phase)
-        style = button.style()
-        style.unpolish(button)
-        style.polish(button)
-
     def _make_navigation_slot(self, key: str):
         def activate() -> None:
             self.setCurrent(key)
@@ -450,9 +390,7 @@ class NavigationSidebar(QFrame):
         return activate
 
     def setCurrent(self, key: str) -> None:
-        self._pulse_step = 0
         self.buttons[key].setChecked(True)
-        self._apply_active_pulse()
 
     def toggle_collapsed(self) -> None:
         self.set_collapsed(not self.collapsed)
@@ -483,88 +421,6 @@ class NavigationSidebar(QFrame):
             self.setFixedWidth(66)
         else:
             self.setFixedWidth(210)
-
-
-class EdgeGlow(QWidget):
-    """Faint decorative green rays travelling along the window edge."""
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._timer_id = 0
-        self._step = 0
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setAttribute(Qt.WA_NoSystemBackground)
-        self.setAccessibleName("Decorative window edge glow")
-        self.setAccessibleDescription("Slow visual decoration along the window border")
-
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        if self._timer_id == 0:
-            self._timer_id = self.startTimer(250)
-        self.update()
-
-    def hideEvent(self, event) -> None:
-        super().hideEvent(event)
-        if self._timer_id != 0:
-            self.killTimer(self._timer_id)
-            self._timer_id = 0
-
-    def timerEvent(self, event) -> None:
-        self._step = (self._step + 1) % 360
-        self.update()
-        super().timerEvent(event)
-
-    def _draw_segment(self, painter, horizontal, start, end, fixed, reverse=False) -> None:
-        if start == end:
-            return
-        first = QPointF(start, fixed)
-        second = QPointF(end, fixed)
-        if not horizontal:
-            first = QPointF(fixed, start)
-            second = QPointF(fixed, end)
-        if reverse:
-            first, second = second, first
-        gradient = QLinearGradient(first, second)
-        gradient.setColorAt(0.0, QColor(57, 255, 20, 0))
-        gradient.setColorAt(0.5, QColor(57, 255, 20, 72))
-        gradient.setColorAt(1.0, QColor(57, 255, 20, 0))
-        painter.setPen(QPen(QBrush(gradient), 3))
-        painter.drawLine(first, second)
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        width = self.width()
-        height = self.height()
-        perimeter = 2 * (width + height)
-        if perimeter <= 0:
-            painter.end()
-            super().paintEvent(event)
-            return
-        for index in range(3):
-            position = ((self._step / 360.0) + index / 3.0) * perimeter
-            position = position % perimeter
-            segment_start = max(position - 110, 0)
-            segment_end = min(position + 110, perimeter)
-            if position < width:
-                self._draw_segment(painter, True, segment_start, min(segment_end, width), 1)
-            if width <= position < width + height:
-                local_start = max(segment_start - width, 0)
-                local_end = min(segment_end - width, height)
-                self._draw_segment(painter, False, local_start, local_end, width - 1)
-            if width + height <= position < 2 * width + height:
-                local_start = max(segment_start - width - height, 0)
-                local_end = min(segment_end - width - height, width)
-                self._draw_segment(painter, True, local_start, local_end, height - 1, True)
-            if 2 * width + height <= position:
-                local_start = max(segment_start - 2 * width - height, 0)
-                local_end = min(segment_end - 2 * width - height, height)
-                self._draw_segment(painter, False, local_start, local_end, 1, True)
-        painter.setPen(QPen(QColor(57, 255, 20, 26), 1))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawRect(0, 0, width - 1, height - 1)
-        painter.end()
-        super().paintEvent(event)
 
 
 class ViewPage(QWidget):

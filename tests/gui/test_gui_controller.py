@@ -17,9 +17,8 @@ def test_runtime_start_failure_and_inactive_cancel_are_controlled(qtbot, main_wi
 
 def test_cancel_rejection_and_cancelling_poll(qtbot, main_window):
     controller = main_window.controller
-    main_window.state.set_running("collection")
+    assert controller.start(time_budget=1) is True
     fake_job = controller.job
-    fake_job.status = fake_job.status.__class__(JobState.COLLECTING)
     fake_job.cancel = Mock(return_value=False)
     assert controller.cancel() is False
     assert main_window.state.phase == "collection"

@@ -3,8 +3,9 @@
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTabWidget
 
-from network_diagnostic.diagnostic_service import DEFAULT_DNS_HOSTNAME, DEFAULT_PING_TARGETS
+from network_diagnostic.diagnostic_service import ADDRESS_LOOKUP_HOSTNAMES, DEFAULT_DNS_HOSTNAME, DEFAULT_PING_TARGETS
 from network_diagnostic.gui.presentation import duration_text, enum_text, fallback, issue_codes, safe_join
+from network_diagnostic.gui.views.diagnostics import LOCAL_OBSERVATION_FLAGS
 from network_diagnostic.gui.table_model import RowsTableModel
 from network_diagnostic.gui.widgets import Card, DataTable, KeyValueList, SafeTextBrowser, StatusBadge, ViewPage
 
@@ -51,15 +52,20 @@ class NetworkToolsView(ViewPage):
         for target in DEFAULT_PING_TARGETS:
             self.ping_target.addItem(target, target)
         self.ping_target.setAccessibleName("Predefined ping target")
-        self.hostnames = QLineEdit(DEFAULT_DNS_HOSTNAME)
+        self.dns_hostname = QLineEdit(DEFAULT_DNS_HOSTNAME)
+        self.dns_hostname.setMaxLength(254)
+        self.dns_hostname.setAccessibleName("Single DNS query hostname")
+        self.hostnames = QLineEdit(", ".join(ADDRESS_LOOKUP_HOSTNAMES))
         self.hostnames.setMaxLength(1100)
-        self.hostnames.setAccessibleName("DNS hostname or comma-separated lookup hostnames")
+        self.hostnames.setAccessibleName("Comma-separated address lookup hostnames, at most four")
         grid.addWidget(QLabel("Operation"), 0, 0)
         grid.addWidget(self.operation, 0, 1)
         grid.addWidget(QLabel("Ping target"), 1, 0)
         grid.addWidget(self.ping_target, 1, 1)
-        grid.addWidget(QLabel("Hostname(s)"), 2, 0)
-        grid.addWidget(self.hostnames, 2, 1)
+        grid.addWidget(QLabel("DNS query hostname"), 2, 0)
+        grid.addWidget(self.dns_hostname, 2, 1)
+        grid.addWidget(QLabel("Address lookups (max. 4)"), 3, 0)
+        grid.addWidget(self.hostnames, 3, 1)
         request.layout.addLayout(grid)
         self.run_button = QPushButton("Run selected tool")
         self.run_button.setObjectName("PrimaryButton")
@@ -98,10 +104,10 @@ class NetworkToolsView(ViewPage):
             options["ping_targets"] = (self.ping_target.currentData(),)
         elif operation == "dns_query":
             options["include_dns_query"] = True
-            options["dns_hostname"] = self.hostnames.text().strip()
+            options["dns_hostname"] = self.dns_hostname.text().strip()
         elif operation == "dns_latency":
             options["include_dns_latency"] = True
-            options["dns_hostname"] = self.hostnames.text().strip()
+            options["dns_hostname"] = self.dns_hostname.text().strip()
         elif operation == "addresses":
             targets = []
             for value in self.hostnames.text().split(","):
@@ -110,16 +116,13 @@ class NetworkToolsView(ViewPage):
                     targets.append(target)
             options["address_hostnames"] = tuple(targets)
         else:
-            for name in (
-                "include_routing", "include_interfaces", "include_listening_sockets", "include_system_info",
-                "include_local_addresses", "include_dns_configuration", "include_interface_statistics",
-            ):
+            for name in LOCAL_OBSERVATION_FLAGS:
                 options[name] = True
         self.run_requested.emit(options)
 
     def refresh(self) -> None:
         self.status.set_status(self.state.run_state.value.replace("_", " ").title() + " — " + self.state.phase)
-        self.run_button.setEnabled(not self.state.active and not self.state.closing)
+        self.run_button.setEnabled(not self.state.active and not self.state.closing and not self.state.exporting)
         self.cancel_button.setEnabled(self.state.active)
         snapshot = self.state.snapshot
         rows = []

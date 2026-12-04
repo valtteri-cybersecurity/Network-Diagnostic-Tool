@@ -3,7 +3,7 @@ QWidget {
     background-color: #050B08;
     color: #E4EDE6;
     font-family: "Noto Sans", "DejaVu Sans", "Liberation Sans", sans-serif;
-    font-size: 13px;
+    font-size: 14px;
 }
 QMainWindow, QDialog { background-color: #050B08; }
 QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }
@@ -17,10 +17,10 @@ QFrame#Header {
 }
 QLabel { background: transparent; }
 QLabel#BrandSubtitle, QLabel#SecondaryText, QLabel#Breadcrumb {
-    color: #89998D;
+    color: #A7B7AB;
 }
-QLabel#PageTitle { font-size: 25px; font-weight: 700; }
-QLabel#SectionTitle { font-size: 16px; font-weight: 700; }
+QLabel#PageTitle { font-size: 26px; font-weight: 700; }
+QLabel#SectionTitle { font-size: 18px; font-weight: 700; }
 QLabel#HeroTitle {
     color: #39FF14;
     font-size: 34px;
@@ -85,9 +85,9 @@ QPushButton#NavButton {
     border: 1px solid transparent;
     border-radius: 7px;
     color: #C7D5CA;
-    min-height: 38px;
+    min-height: 42px;
     padding-left: 10px;
-    font-size: 13px;
+    font-size: 14px;
 }
 QPushButton#NavButton:hover { background-color: #10251A; border-color: #28513A; }
 QPushButton#NavButton:checked {
@@ -95,16 +95,6 @@ QPushButton#NavButton:checked {
     border: 1px solid #39FF14;
     color: #39FF14;
     font-weight: 700;
-}
-QPushButton#NavButton:checked[pulse="0"] { background-color: #14371F; }
-QPushButton#NavButton:checked[pulse="1"] { background-color: #183F24; }
-QPushButton#NavButton:checked[pulse="2"] { background-color: #1C4729; }
-QPushButton#NavButton:checked[pulse="3"] { background-color: #183F24; }
-QPushButton#QuickAction {
-    min-height: 86px;
-    text-align: center;
-    font-weight: 700;
-    border-color: #39FF14;
 }
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     background-color: #08120D;
@@ -151,6 +141,13 @@ QTableView, QTableWidget, QPlainTextEdit, QTextBrowser {
     gridline-color: #1D3B29;
     selection-background-color: #1D4A2B;
     selection-color: #E4EDE6;
+}
+QTextBrowser#FindingSummary {
+    background-color: #0D1813;
+    border: 1px solid #28513A;
+    border-left: 3px solid #39FF14;
+    font-size: 14px;
+    padding: 8px;
 }
 QTableView:focus, QTableWidget:focus, QPlainTextEdit:focus, QTextBrowser:focus { border: 2px solid #E4EDE6; }
 QHeaderView::section {

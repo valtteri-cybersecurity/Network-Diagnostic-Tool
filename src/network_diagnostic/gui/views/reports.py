@@ -47,7 +47,9 @@ class ReportsView(ViewPage):
 
     def refresh(self) -> None:
         result = self.state.result
-        self.export_button.setEnabled(result is not None and not self.state.active and not self.state.closing)
+        self.export_button.setEnabled(
+            result is not None and not self.state.active and not self.state.closing and not self.state.exporting
+        )
         if result is None:
             for key in self.summary.values:
                 self.summary.set_value(key, "—")

@@ -15,8 +15,8 @@ from network_diagnostic.gui.widgets import (
 
 class HomeView(ViewPage):
     run_requested = Signal()
+    cancel_requested = Signal()
     navigate_requested = Signal(str)
-    export_requested = Signal()
 
     def __init__(self, state, parent=None) -> None:
         super().__init__("Home", "Overview · Diagnostics · Analysis · Evidence-based reporting", parent)
@@ -43,21 +43,23 @@ class HomeView(ViewPage):
         self.status_card.layout.addWidget(self.status_values)
         grid.addWidget(self.status_card, 0, 0)
 
-        self.quick_card = Card("Quick Diagnostics")
-        self.run_button = QPushButton("▶  Run\nDiagnostics")
-        self.analysis_button = QPushButton("▥  View\nAnalysis")
-        self.report_button = QPushButton("▧  Open\nReport")
-        self.export_button = QPushButton("⇩  Export\nJSON")
-        self.quick_buttons = (self.run_button, self.analysis_button, self.report_button, self.export_button)
+        self.quick_card = Card("Full Diagnostic")
+        self.run_button = QPushButton("▶  Run full diagnostic")
+        self.cancel_button = QPushButton("Cancel active run")
+        self.analysis_button = QPushButton("View prioritized findings")
+        self.report_button = QPushButton("Open current report")
         quick_grid = QGridLayout()
-        for index, button in enumerate(self.quick_buttons):
-            button.setObjectName("QuickAction")
-            quick_grid.addWidget(button, 0, index)
+        quick_grid.addWidget(self.run_button, 0, 0, 1, 3)
+        quick_grid.addWidget(self.cancel_button, 1, 0)
+        quick_grid.addWidget(self.analysis_button, 1, 1)
+        quick_grid.addWidget(self.report_button, 1, 2)
         self.quick_card.layout.addLayout(quick_grid)
-        self.run_button.setToolTip("Start the diagnostic configuration from the Diagnostics view")
-        self.analysis_button.setToolTip("Inspect findings, evaluations and correlations")
-        self.report_button.setToolTip("Preview the current structured diagnostic report")
-        self.export_button.setToolTip("Export the current snapshot and analysis report after a privacy warning")
+        self.run_button.setObjectName("PrimaryButton")
+        self.cancel_button.setObjectName("DangerButton")
+        self.run_button.setToolTip("Collect all supported local observations and the configured ICMP/DNS measurements")
+        self.cancel_button.setToolTip("Request cooperative cancellation of the active full diagnostic")
+        self.analysis_button.setToolTip("Inspect findings in severity order with expandable technical details")
+        self.report_button.setToolTip("Preview and export the current structured diagnostic report")
         grid.addWidget(self.quick_card, 0, 1)
 
         self.latest_card = Card("Latest Diagnostic Summary")
@@ -104,6 +106,10 @@ class HomeView(ViewPage):
             metric = MetricCard(key)
             self.network_metrics[key] = metric
             network_grid.addWidget(metric, 0, index)
+        for index, key in enumerate(("Local addresses", "Link records", "Listening sockets", "DNS answers")):
+            metric = MetricCard(key)
+            self.network_metrics[key] = metric
+            network_grid.addWidget(metric, 1, index)
         self.network_card.layout.addLayout(network_grid)
         grid.addWidget(self.network_card, 2, 1)
 
@@ -117,9 +123,9 @@ class HomeView(ViewPage):
         self.layout.addStretch(1)
 
         self.run_button.clicked.connect(self.run_requested.emit)
+        self.cancel_button.clicked.connect(self.cancel_requested.emit)
         self.analysis_button.clicked.connect(self._open_analysis)
         self.report_button.clicked.connect(self._open_report)
-        self.export_button.clicked.connect(self.export_requested.emit)
         self.refresh()
 
     def _open_analysis(self) -> None:
@@ -137,8 +143,8 @@ class HomeView(ViewPage):
             status_text = "Running — " + self.state.phase
         self.status_badge.set_status(status_text)
         self.progress.set_running(state is RunState.RUNNING, self.state.phase)
-        self.run_button.setEnabled(not self.state.active and not self.state.closing)
-        self.export_button.setEnabled(self.state.result is not None and not self.state.active)
+        self.run_button.setEnabled(not self.state.active and not self.state.closing and not self.state.exporting)
+        self.cancel_button.setEnabled(self.state.active)
         if snapshot is None:
             self.status_values.set_value("Collection", "Not started")
             self.status_values.set_value("Analysis", "Not started")
@@ -238,3 +244,25 @@ class HomeView(ViewPage):
         if configuration is not None and configuration.nameservers is not None:
             nameserver_value = safe_join(configuration.nameservers)
         self.network_metrics["DNS Servers"].set_value(nameserver_value)
+        address_count = "Not collected"
+        address_detail = "Address inventory was not requested or is unavailable"
+        if snapshot.local_addresses is not None and snapshot.local_addresses.value is not None:
+            address_count = 0
+            address_interfaces = len(snapshot.local_addresses.value.interfaces)
+            for interface in snapshot.local_addresses.value.interfaces:
+                address_count += len(interface.addresses)
+            address_detail = f"{address_interfaces} interfaces in the address inventory"
+        self.network_metrics["Local addresses"].set_value(address_count, address_detail)
+        link_count = "Not available"
+        if snapshot.interface_statistics is not None and snapshot.interface_statistics.value is not None:
+            link_count = len(snapshot.interface_statistics.value.interfaces)
+        self.network_metrics["Link records"].set_value(link_count, "Kernel link state and cumulative counters")
+        socket_count = "Not available"
+        if snapshot.listening_sockets.value is not None:
+            socket_count = len(snapshot.listening_sockets.value)
+        self.network_metrics["Listening sockets"].set_value(socket_count, "Observed listeners; not a vulnerability count")
+        dns_answers = 0
+        for result in snapshot.dns_addresses:
+            if result.value is not None:
+                dns_answers += len(result.value.ipv4_addresses) + len(result.value.ipv6_addresses)
+        self.network_metrics["DNS answers"].set_value(dns_answers, f"{len(snapshot.dns_addresses)} completed or attempted host lookups")
