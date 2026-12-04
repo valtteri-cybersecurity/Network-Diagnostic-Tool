@@ -470,7 +470,7 @@ def _partial_finding(result, position):
             fields.append(issue.field)
     description = (
         "The " + _operation_name(result.operation_id) + " diagnostic returned usable data, but these parts "
-        "are missing: " + ", ".join(fields) + ". Only the remaining parts were analysed; a partial collection "
+        "are incomplete or unavailable: " + ", ".join(fields) + ". Usable observations were analysed; a partial collection "
         "does not show a partial network fault."
     )
     return DiagnosticFinding(

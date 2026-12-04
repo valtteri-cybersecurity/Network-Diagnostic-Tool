@@ -67,20 +67,30 @@ def _section_evaluation(
 
 
 def _has_duplicate_names(interfaces) -> bool:
-    seen = []
+    seen = set()
     for interface in interfaces:
         if interface.interface_name in seen:
             return True
-        seen.append(interface.interface_name)
+        seen.add(interface.interface_name)
     return False
 
 
-def _finding_evidence(result, name: str, counter_field: str) -> tuple:
+def _evidence_by_name(result) -> dict:
+    """The snapshot evidence of the section grouped by interface name, in evidence order."""
+    grouped = {}
+    for item in interface_statistics_evidence(result):
+        if item.operation_id != OPERATION_ID or item.target is None:
+            continue
+        if item.target not in grouped:
+            grouped[item.target] = []
+        grouped[item.target].append(item)
+    return grouped
+
+
+def _finding_evidence(grouped: dict, name: str, counter_field: str) -> tuple:
     """The counter and the statistics source of one interface, taken from the snapshot evidence."""
     items = []
-    for item in interface_statistics_evidence(result):
-        if item.operation_id != OPERATION_ID or item.target != name:
-            continue
+    for item in grouped.get(name, ()):
         if item.field == counter_field or item.field == "statistics_source":
             items.append(item)
     return tuple(items)
@@ -128,6 +138,8 @@ def _evaluate_counter(
     counter_field = direction + "." + counter
     evaluations = []
     findings = []
+    # Built once, and only when a finding needs it.
+    evidence_by_name = None
     position = 0
     for interface in interfaces:
         position += 1
@@ -156,13 +168,15 @@ def _evaluate_counter(
             continue
 
         evaluations.append(RuleEvaluation(rule_id, EvaluationStatus.MATCHED, name))
+        if evidence_by_name is None:
+            evidence_by_name = _evidence_by_name(result)
         text = description + " Reported value: " + str(value) + " packets. " + COUNTER_NOTE
         if interface.statistics_source == "stats":
             text = text + " The counter is a 32-bit value that can wrap around."
         findings.append(DiagnosticFinding(
             finding_id=rule_id + "." + str(position), rule_id=rule_id, category=CATEGORY,
             severity=Severity.INFO, title=title, description=text,
-            evidence=_finding_evidence(result, name, counter_field), target=name,
+            evidence=_finding_evidence(evidence_by_name, name, counter_field), target=name,
         ))
     return RuleResult(evaluations=tuple(evaluations), findings=tuple(findings))
 

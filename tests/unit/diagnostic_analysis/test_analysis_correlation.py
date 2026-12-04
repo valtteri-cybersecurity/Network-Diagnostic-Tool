@@ -429,6 +429,19 @@ def test_large_validated_socket_finding_set_does_not_change_correlation(make_con
     assert conclusion.supporting_findings == ("NET_006.internet", "NET_009.internet")
 
 
+def test_correlation_rejects_an_execution_of_another_snapshot(make_context, make_result, make_ping):
+    from network_diagnostic.diagnostic_analysis.correlation import correlate_findings
+
+    context = make_context(**full_scenario(make_result, make_ping))
+    execution = replace(
+        execute_rules(context, ANALYSIS_RULES), snapshot_id="9b2e4c1a-7d3f-4a5b-8c6d-1e2f3a4b5c6d",
+    )
+
+    with pytest.raises(ValueError) as caught:
+        correlate_findings(context, execution)
+    assert "different snapshots" in str(caught.value)
+
+
 def test_correlation_does_not_modify_execution_objects(make_context, make_result, make_ping):
     from network_diagnostic.diagnostic_analysis.correlation import correlate_findings
 

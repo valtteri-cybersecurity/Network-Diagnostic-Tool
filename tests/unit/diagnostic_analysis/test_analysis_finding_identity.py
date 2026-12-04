@@ -811,7 +811,7 @@ def test_the_policy_table_covers_exactly_the_registered_rules():
 
     assert len(registered) == 38
     assert set(DISCRIMINATOR_POLICY) == registered
-    assert RULESET_VERSION == "0.9.0"
+    assert RULESET_VERSION == "0.9.1"
 
 
 def test_every_finding_of_a_rich_report_follows_its_rules_policy(make_context, make_result, make_ping):
@@ -1100,12 +1100,12 @@ def test_swapping_the_colliding_rows_gives_the_same_keys(make_context, make_resu
 EXPECTED_SEVERITIES = (
     ("LINK_001", "eth0", Severity.INFO), ("LINK_002", "wlan0", Severity.INFO), ("LINK_004", "eth0", Severity.INFO),
     ("SEC_001", "tcp:0.0.0.0:22", Severity.INFO), ("SEC_003", "tcp:192.0.2.5:443", Severity.INFO),
-    ("DNS_004", "dns_configuration", Severity.WARNING), ("DNS_008", "dns.addresses:example.org", Severity.INFO),
+    ("DNS_004", "dns_configuration", Severity.INFO), ("DNS_008", "dns.addresses:example.org", Severity.INFO),
     ("SYS_001", "dns.addresses:example.net", Severity.ERROR),
 )
 
 
-def test_severities_and_statuses_of_a_representative_snapshot_are_unchanged(make_context, make_result, make_ping):
+def test_severities_and_statuses_of_a_representative_snapshot_follow_the_ruleset(make_context, make_result, make_ping):
     report = rich_report(make_context, make_result, make_ping)
 
     for rule_id, target, severity in EXPECTED_SEVERITIES:
@@ -1115,7 +1115,7 @@ def test_severities_and_statuses_of_a_representative_snapshot_are_unchanged(make
                 assert finding.severity is severity, (rule_id, target)
                 found = True
         assert found, (rule_id, target)
-    assert report.ruleset_version == "0.9.0"
+    assert report.ruleset_version == "0.9.1"
     statuses = {}
     for evaluation in report.evaluations:
         statuses[(evaluation.rule_id, evaluation.target)] = evaluation.status

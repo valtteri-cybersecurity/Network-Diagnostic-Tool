@@ -155,7 +155,7 @@ def test_f_ipv4_lookup_succeeds_and_ipv6_lookup_fails(make_context, make_result,
         ("SYS_001.12.parsing_failed", Severity.WARNING), ("SYS_006.12.partial", Severity.INFO),
         ("ROUTE_001.ipv4", Severity.INFO),
     ]
-    assert "missing: ipv6." in report.findings[1].description
+    assert "incomplete or unavailable: ipv6." in report.findings[1].description
 
 
 def test_g_one_operation_with_several_distinct_failures(make_context, make_result, make_ping):

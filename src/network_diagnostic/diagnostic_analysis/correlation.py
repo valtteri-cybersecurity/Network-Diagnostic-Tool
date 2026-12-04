@@ -325,7 +325,10 @@ def correlate_findings(context: AnalysisContext, execution: RuleExecutionResult)
 
     Every candidate correlation gets exactly one CorrelationEvaluation (formed,
     withheld or not evaluated); a withheld reason code names the first failed check.
+    Raises ValueError when the execution belongs to another snapshot than the context's.
     """
+    if execution.snapshot_id != context.snapshot.snapshot_id:
+        raise ValueError("the rule execution and the analysis context refer to different snapshots")
     findings = _finding_index(execution)
     statuses = {}
     for evaluation in execution.evaluations:

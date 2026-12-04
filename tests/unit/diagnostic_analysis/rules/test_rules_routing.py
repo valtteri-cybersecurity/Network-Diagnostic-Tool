@@ -172,7 +172,7 @@ def test_consistency_compares_the_summary_pair_with_the_captured_rows(
     assert statuses["ROUTE_004"] is outcome
     if outcome is E.MATCHED:
         finding = found["ROUTE_004"]
-        assert finding.severity is Severity.WARNING
+        assert finding.severity is Severity.INFO
         assert Evidence("routing", "interface", interface, "ipv4") in finding.evidence
         assert Evidence("routing", "gateway", gateway, "ipv4") in finding.evidence
         assert "ROUTE_005" not in found

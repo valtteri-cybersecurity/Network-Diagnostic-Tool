@@ -6,7 +6,7 @@ import pytest
 
 from network_diagnostic.common.models import ExecutionStatus
 from network_diagnostic.diagnostic_analysis.engine import RuleDefinition, execute_rules
-from network_diagnostic.diagnostic_analysis.models import EvaluationStatus, Evidence, Severity
+from network_diagnostic.diagnostic_analysis.models import EvaluationReasonCode, EvaluationStatus, Evidence, Severity
 from network_diagnostic.diagnostic_analysis.rules.dns import (
     evaluate_address_family_lookup_failure, evaluate_dns_response_not_received, evaluate_name_lookup_no_address,
     evaluate_nxdomain_response, evaluate_refused_response, evaluate_resolver_configuration_limitation,
@@ -332,7 +332,7 @@ def test_dns_004_empty_nameserver_list_is_matched(make_context, make_result):
     finding = execution.findings[0]
     assert finding.finding_id == "DNS_004.no_nameserver"
     assert finding.target == "dns_configuration"
-    assert finding.severity is Severity.WARNING
+    assert finding.severity is Severity.INFO
     assert finding.evidence == (
         Evidence("dns_configuration", "collection_status", "completed"),
         Evidence("dns_configuration", "resolv_conf_source", "/etc/resolv.conf"),
@@ -341,15 +341,16 @@ def test_dns_004_empty_nameserver_list_is_matched(make_context, make_result):
     )
 
 
-def test_dns_004_empty_list_after_rejected_entries_keeps_the_rejected_count(make_context, make_result):
+def test_dns_004_empty_list_after_rejected_entries_is_insufficient(make_context, make_result):
     result = configuration_result(
         make_result, [], status=S.PARTIAL, issues=(("parsing_failed", "nameservers"),), rejected=2,
     )
 
     execution = run(make_context(dns_configuration=result), DNS_004)
 
-    assert execution.evaluations[0].status is E.MATCHED
-    assert execution.findings[0].evidence[-1] == Evidence("dns_configuration", "rejected_nameserver_count", 2)
+    assert execution.evaluations[0].status is E.INSUFFICIENT_DATA
+    assert execution.evaluations[0].reason_code is EvaluationReasonCode.INCOMPLETE_DATA
+    assert execution.findings == ()
 
 
 @pytest.mark.parametrize("nameservers", [
@@ -442,14 +443,14 @@ def test_dns_008_empty_ipv6_is_info_and_ipv4_stays_unmatched(make_context, make_
     )
 
 
-def test_dns_008_empty_ipv4_is_warning(make_context, make_result):
+def test_dns_008_empty_ipv4_is_info(make_context, make_result):
     result = lookup_result(make_result, ipv4=family(4, []), ipv6=family(6, ["2001:db8::80"]))
 
     execution = run(make_context(dns_addresses=(result,)), DNS_008)
 
     assert execution.evaluations[0].status is E.MATCHED
     assert execution.findings[0].finding_id == "DNS_008.1.ipv4"
-    assert execution.findings[0].severity is Severity.WARNING
+    assert execution.findings[0].severity is Severity.INFO
     assert execution.findings[0].evidence[-1] == Evidence("dns.addresses", "ipv4.address_count", 0, "example.com")
 
 

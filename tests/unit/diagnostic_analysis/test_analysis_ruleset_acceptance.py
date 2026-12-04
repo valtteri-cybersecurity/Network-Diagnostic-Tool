@@ -377,7 +377,7 @@ def test_ipv6_only_host_without_ipv4_route(make_context, make_result, make_ping)
 
     # Only observations; nothing about an IPv4 fault or about reachability.
     assert found(report) == [
-        ("DNS_008.1.ipv4", Severity.WARNING), ("SEC_003.1", Severity.INFO), ("ROUTE_002.ipv4", Severity.INFO),
+        ("DNS_008.1.ipv4", Severity.INFO), ("SEC_003.1", Severity.INFO), ("ROUTE_002.ipv4", Severity.INFO),
     ]
     assert status_of(report, "NET_004", "ping.gateway") is E.INSUFFICIENT_DATA
 

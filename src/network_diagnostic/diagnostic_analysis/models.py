@@ -262,12 +262,12 @@ def _check_tuple(value, name: str) -> None:
 
 def _check_text_tuple(values, name: str) -> None:
     _check_tuple(values, name)
-    seen = []
+    seen = set()
     for value in values:
         _check_text(value, name)
         if value in seen:
             raise ValueError(f"{name} must not repeat an entry")
-        seen.append(value)
+        seen.add(value)
 
 
 def _check_identifier_tuple(values, name: str) -> None:
@@ -404,13 +404,13 @@ class DiagnosticFinding:
         _check_tuple(self.evidence, "evidence")
         if not self.evidence:
             raise ValueError("a finding needs at least one evidence item")
-        seen = []
+        seen = set()
         for item in self.evidence:
             if type(item) is not Evidence:
                 raise ValueError("evidence must contain only Evidence items")
             if item in seen:
                 raise ValueError("evidence must not repeat an item")
-            seen.append(item)
+            seen.add(item)
 
     @property
     def key(self) -> FindingKey:

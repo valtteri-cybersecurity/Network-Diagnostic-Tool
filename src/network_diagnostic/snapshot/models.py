@@ -287,7 +287,7 @@ class DiagnosticSnapshot:
         """Recheck schema and section contracts without reinterpreting observations."""
         if type(self.schema_version) is not int or self.schema_version != 1:
             raise ValueError("snapshot schema_version must be 1")
-        if type(self.snapshot_id) is not str:
+        if type(self.snapshot_id) is not str or len(self.snapshot_id) != 36:
             raise ValueError("snapshot_id must be a canonical UUID4 string")
         try:
             identifier = UUID(self.snapshot_id)
