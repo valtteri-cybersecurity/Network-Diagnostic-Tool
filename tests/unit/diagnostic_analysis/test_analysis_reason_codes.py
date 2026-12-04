@@ -859,7 +859,7 @@ def test_rich_snapshot_is_not_mutated_and_the_report_is_stable(make_context, mak
 
 
 def test_ruleset_version_is_the_reason_code_release():
-    assert RULESET_VERSION == "0.9.0"
+    assert RULESET_VERSION == "0.9.1"
 
 
 EXPECTED_RICH_IDENTITY = [

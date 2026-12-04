@@ -22,6 +22,27 @@ def is_valid_distribution_id(value: object) -> bool:
     return has_only_characters(value, "abcdefghijklmnopqrstuvwxyz" + ASCII_DIGITS + "._-")
 
 
+# Largest number of identifiers in ID_LIKE and of characters when they are joined by
+# single spaces. The collector reads one text of at most 1024 characters and splits it.
+MAX_DISTRIBUTION_ID_LIKE_ITEMS = 512
+MAX_DISTRIBUTION_ID_LIKE_TEXT = 1024
+
+# Text fields that can have an invalid_value issue, and the issue codes of the sources.
+_TEXT_FIELD_COUNT = 12
+_SOURCE_ISSUE_CODES = {
+    "uname": ("read_failed",),
+    "system": ("unsupported_platform", "time_budget_exhausted"),
+    "os_release": (
+        "source_missing", "permission_denied", "read_failed",
+        "invalid_encoding", "invalid_format", "size_limit", "unsafe_file",
+    ),
+}
+# Issues are unique (field, code) pairs, so their number is bounded.
+MAX_SYSTEM_INFO_ISSUES = _TEXT_FIELD_COUNT
+for _codes in _SOURCE_ISSUE_CODES.values():
+    MAX_SYSTEM_INFO_ISSUES += len(_codes)
+
+
 @dataclass(frozen=True)
 class SystemInfoIssue:
     """A controlled field or source name and an error code."""
@@ -80,26 +101,33 @@ class SystemInfo:
         if identifiers is not None:
             if type(identifiers) is not tuple or not identifiers:
                 raise ValueError("distribution_id_like must be a non-empty tuple of identifiers")
+            if len(identifiers) > MAX_DISTRIBUTION_ID_LIKE_ITEMS:
+                raise ValueError("distribution_id_like has too many identifiers")
+            joined_length = len(identifiers) - 1
+            for identifier in identifiers:
+                if type(identifier) is not str:
+                    raise ValueError("distribution_id_like must be a non-empty tuple of identifiers")
+                joined_length += len(identifier)
+                if joined_length > MAX_DISTRIBUTION_ID_LIKE_TEXT:
+                    raise ValueError("distribution_id_like is too long")
             for identifier in identifiers:
                 if not is_valid_distribution_id(identifier):
                     raise ValueError("distribution_id_like must be a non-empty tuple of identifiers")
 
         if type(self.issues) is not tuple:
             raise ValueError("system information issues must be a tuple")
-        source_codes = {
-            "uname": ("read_failed",),
-            "system": ("unsupported_platform", "time_budget_exhausted"),
-            "os_release": (
-                "source_missing", "permission_denied", "read_failed",
-                "invalid_encoding", "invalid_format", "size_limit", "unsafe_file",
-            ),
-        }
+        if len(self.issues) > MAX_SYSTEM_INFO_ISSUES:
+            raise ValueError("system information has too many issues")
         text_values["distribution_id_like"] = identifiers
+        seen_issues = set()
         for issue in self.issues:
             if type(issue) is not SystemInfoIssue or type(issue.field) is not str or type(issue.code) is not str:
                 raise ValueError("system information issues require a controlled field and code")
             if issue.field in text_values:
                 if issue.code != "invalid_value" or text_values[issue.field] is not None:
                     raise ValueError("field issues must describe invalid observations")
-            elif issue.code not in source_codes.get(issue.field, ()):
+            elif issue.code not in _SOURCE_ISSUE_CODES.get(issue.field, ()):
                 raise ValueError("unknown system information issue")
+            if (issue.field, issue.code) in seen_issues:
+                raise ValueError("system information issues must not repeat a field and code")
+            seen_issues.add((issue.field, issue.code))

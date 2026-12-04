@@ -119,10 +119,10 @@ def _family_evidence(items, hostname, name, family) -> None:
     if family.addresses is None:
         return
     items.append(Evidence(ADDRESS_LOOKUP_OPERATION, name + ".address_count", len(family.addresses), hostname))
-    seen = []
+    seen = set()
     for address in family.addresses:
         if address not in seen:
-            seen.append(address)
+            seen.add(address)
             items.append(Evidence(ADDRESS_LOOKUP_OPERATION, name + ".address", address, hostname))
 
 

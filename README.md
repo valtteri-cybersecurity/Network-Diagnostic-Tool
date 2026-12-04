@@ -136,7 +136,7 @@ records the scope of its evidence. Separately collected sections can describe
 different network states. An empty `conclusions` field leaves network health
 undetermined.
 
-The analysis ruleset version is `0.9.0` (`AnalysisReport.ruleset_version`). It contains
+The analysis ruleset version is `0.9.1` (`AnalysisReport.ruleset_version`). It contains
 38 analysis rules (SYS, NET, DNS, LINK, SEC, IFACE, IP and ROUTE) and four correlation
 rules. Interface counters are cumulative, so one snapshot does not show a current
 error or drop rate. A listening socket does not show external reachability, firewall
@@ -243,7 +243,7 @@ Localized titles and reason text are display data.
 
 ### Unimplemented ICMP rule IDs
 
-`NET_002` and `NET_003` are absent from ruleset 0.9.0. They emit no findings
+`NET_002` and `NET_003` are absent from ruleset 0.9.1. They emit no findings
 or evaluations. There is no accepted rule specification in this repository
 that assigns either ID a distinct diagnostic purpose. Two related diagnostic
 questions illustrate what additional evidence would be required:
@@ -346,7 +346,7 @@ The project is under active development.
 - Diagnostic collection engine — Implemented
 - Security hardening — Implemented
 - Structured diagnostic snapshots — Implemented
-- Diagnostic analysis engine and correlation — Implemented for the scope above (ruleset 0.9.0)
+- Diagnostic analysis engine and correlation — Implemented for the scope above (ruleset 0.9.1)
 - Repair recommendations — Planned
 - Analysis report export — Implemented (schema 1)
 - Netrivux graphical user interface — Implemented
