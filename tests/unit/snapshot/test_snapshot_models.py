@@ -596,10 +596,10 @@ def test_snapshot_rejects_invalid_schema_version(version):
     [
         UUID4.upper(), "{" + UUID4 + "}", UUID4.replace("-", ""), "urn:uuid:" + UUID4, UUID1,
         "00000000-0000-0000-0000-000000000000", "not-a-uuid", "", None, 5, b"x",
-        "3f2b8c1e-9d4a-4b6e-8f10-2a7c5d9e1b34 ", "3f2b8c1e-9d4a-4b6e-0f10-2a7c5d9e1b34",
+        "3f2b8c1e-9d4a-4b6e-8f10-2a7c5d9e1b34 ", "3f2b8c1e-9d4a-4b6e-0f10-2a7c5d9e1b34", UUID4 + "0" * 4096,
     ],
     ids=["upper", "braces", "no-hyphens", "urn", "uuid1", "nil", "garbage", "empty", "None", "int", "bytes",
-         "trailing-space", "wrong-variant"],
+         "trailing-space", "wrong-variant", "oversized"],
 )
 def test_snapshot_rejects_invalid_snapshot_id(snapshot_id):
     with pytest.raises(ValueError):

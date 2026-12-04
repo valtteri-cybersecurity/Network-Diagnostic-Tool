@@ -1,5 +1,7 @@
 """Parser for ping (iputils) statistics."""
 
+from ipaddress import ip_address
+
 from network_diagnostic.common.exceptions import ParsingError
 from network_diagnostic.common.models import ExecutionStatus
 from network_diagnostic.common.parsing import parse_count, parse_non_negative_number
@@ -11,6 +13,23 @@ from network_diagnostic.diagnostics.icmp.models import PingResult
 LOSS_TOLERANCE_PERCENT = 1.0
 
 
+def _destination_family(header: str) -> int | None:
+    """Read the numeric destination in iputils headers, including scoped IPv6."""
+    destination, separator, parenthesized = header[5:].partition("(")
+    words = destination.split()
+    if not words:
+        return None
+    address = words[0]
+    if separator and len(words) == 1:
+        address, closing, _ = parenthesized.partition(")")
+        if not closing or len(address.split()) != 1 or address.strip() != address:
+            return None
+    try:
+        return ip_address(address).version
+    except ValueError:
+        return None
+
+
 def parse_ping_statistics(output: str, target: str) -> PingResult:
     """Return validated packet and RTT statistics from ping output."""
     lines = output.splitlines()
@@ -18,7 +37,10 @@ def parse_ping_statistics(output: str, target: str) -> PingResult:
     # in the PING header is not mistaken for the summary line.
     summaries = []
     rtt_lines = []
+    headers = []
     for line in lines:
+        if line.startswith("PING "):
+            headers.append(line)
         if "packets transmitted" in line:
             summaries.append(line)
         if line.startswith("rtt ") or line.startswith("round-trip "):
@@ -35,6 +57,9 @@ def parse_ping_statistics(output: str, target: str) -> PingResult:
     received = None
     loss = None
     errors = None
+    family = None
+    if len(headers) == 1:
+        family = _destination_family(headers[0])
     # Other fields, such as "+1 duplicates" and "time", are ignored.
     # Duplicate replies are reported separately and are not part of "received".
     for action in summaries[0].split(","):
@@ -44,9 +69,11 @@ def parse_ping_statistics(output: str, target: str) -> PingResult:
         elif "received" in action:
             received = parse_count(words[0])
         elif "errors" in action:
-            if not words[0].startswith("+"):
+            if errors is not None or len(words) != 2 or words[1] != "errors" or not words[0].startswith("+"):
                 raise ParsingError("Unable to parse packet statistics")
             errors = parse_count(words[0][1:])
+            if errors > 2**53 - 1:
+                raise ParsingError("Unable to parse packet statistics")
         elif "packet loss" in action:
             if not words[0].endswith("%"):
                 raise ParsingError("Unable to parse packet statistics")
@@ -67,7 +94,7 @@ def parse_ping_statistics(output: str, target: str) -> PingResult:
     report = PingResult(
         target=target, execution_status=ExecutionStatus.COMPLETED,
         packets_sent=sent, packets_received=received, packet_loss_percent=loss,
-        reachable=received > 0, raw_output=output, icmp_errors=errors,
+        reachable=received > 0, raw_output=output, icmp_errors=errors, address_family=family,
     )
 
     if not rtt_lines:

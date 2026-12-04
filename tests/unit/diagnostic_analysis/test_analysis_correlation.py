@@ -62,8 +62,9 @@ def loopback_address(index=1, name="lo", family=4, address="127.0.0.1"):
     return InterfaceAddresses(index, name, [LocalAddress(family, address, prefix, "host")])
 
 
-def silent(make_ping, target):
-    return make_ping(target, received=0, loss=100.0, reachable=False, loss_status=PacketLossStatus.TOTAL_LOSS)
+def silent(make_ping, target, address_family=None):
+    return make_ping(target, received=0, loss=100.0, reachable=False, loss_status=PacketLossStatus.TOTAL_LOSS,
+                     address_family=address_family)
 
 
 def lossy(make_ping, target, errors=1):
@@ -210,7 +211,7 @@ def test_loopback_requires_unique_ipv4_probe_address_on_same_interface(make_cont
     elif mode == "partial_links":
         link_section = links(make_result, link(1, "lo", False), rejected=1)
     report = report_for(make_context(
-        interface_statistics=link_section, local_addresses=address_section, pings=(silent(make_ping, "localhost"),),
+        interface_statistics=link_section, local_addresses=address_section, pings=(silent(make_ping, "localhost", address_family=4),),
     ))
 
     if expected:
@@ -257,7 +258,7 @@ def test_same_name_dns_observations_conclude_with_optional_data_absent(make_cont
 @pytest.mark.parametrize("mode, withheld", [
     ("query_success", False), ("no_matching_response", False), ("tool_failed", False), ("budget", False),
     ("mixed_failure", True),
-    ("other_name", True), ("case_differs", True), ("resolved", True), ("unexpected_answer", True),
+    ("other_name", True), ("resolved", True), ("unexpected_answer", True),
     ("unknown_answer_count", True), ("ipv4_returned", True), ("ipv6_returned", True), ("partial_ipv4", True),
 ])
 def test_same_name_dns_holds_back_when_evidence_is_inadequate_or_conflicting(
@@ -278,8 +279,6 @@ def test_same_name_dns_holds_back_when_evidence_is_inadequate_or_conflicting(
         ))
     elif mode == "other_name":
         dig_result = dig(make_result, "REFUSED", name="other.example")
-    elif mode == "case_differs":
-        dig_result = dig(make_result, "REFUSED", name="Example.com")
     elif mode == "resolved":
         dig_result = dig(make_result, "SERVFAIL", resolved=True)
     elif mode == "unexpected_answer":
@@ -294,6 +293,52 @@ def test_same_name_dns_holds_back_when_evidence_is_inadequate_or_conflicting(
 
     assert report.conclusions == ()
     assert was_withheld(report, "CORR_003") is withheld
+
+
+@pytest.mark.parametrize("response", ["NXDOMAIN", "dns_no_response"])
+def test_dns_correlation_preserves_original_case_in_evidence(make_context, make_result, response):
+    report = report_for(make_context(
+        dns_query=query(make_result, "EXAMPLE.com"), dns_latency=dig(make_result, response, "example.COM"),
+    ))
+
+    conclusion, = report.conclusions
+    assert conclusion.conclusion_id == "CORR_003.name_lookup"
+    for finding in report.findings:
+        if finding.rule_id == "DNS_001":
+            assert Evidence("dns.query", "resolved", False, "EXAMPLE.com") in finding.evidence
+        if finding.target == "dns.latency":
+            for item in finding.evidence:
+                assert item.target == "example.COM"
+
+
+def test_any_case_variant_with_an_address_blocks_dns_correlation(make_context, make_result):
+    report = report_for(make_context(
+        dns_query=query(make_result), dns_latency=dig(make_result, "NXDOMAIN", "Example.Com"),
+        dns_addresses=(
+            dns_lookup(make_result, "example.com", (), ()),
+            dns_lookup(make_result, "EXAMPLE.COM", ("192.0.2.20",), (), partial=True),
+        ),
+    ))
+
+    assert report.conclusions == ()
+    for evaluation in report.correlation_evaluations:
+        if evaluation.correlation_id == "CORR_003.name_lookup":
+            assert evaluation.reason_code is CorrelationReasonCode.COUNTER_EVIDENCE
+            break
+    else:
+        pytest.fail("DNS correlation evaluation missing")
+
+
+@pytest.mark.parametrize("family", [None, 6])
+def test_ipv4_loopback_correlation_requires_known_ipv4_ping(make_context, make_result, make_ping, family):
+    report = report_for(make_context(
+        interface_statistics=links(make_result, link(1, "lo", False)),
+        local_addresses=addresses(make_result, loopback_address()),
+        pings=(silent(make_ping, "localhost", address_family=family),),
+    ))
+
+    assert report.conclusions == ()
+    assert was_withheld(report, "CORR_002")
 
 
 def test_unrelated_or_empty_address_lookups_do_not_block_dns_correlation(make_context, make_result):
@@ -330,7 +375,7 @@ def full_scenario(make_result, make_ping):
         "interface_statistics": links(make_result, link(1, "lo", False), link(2, "eth0", True)),
         "local_addresses": addresses(make_result, loopback_address(), InterfaceAddresses(2, "eth0", [])),
         "dns_query": query(make_result), "dns_latency": dig(make_result, "SERVFAIL"),
-        "pings": (lossy(make_ping, "google.com"), lossy(make_ping, "internet"), silent(make_ping, "localhost")),
+        "pings": (lossy(make_ping, "google.com"), lossy(make_ping, "internet"), silent(make_ping, "localhost", address_family=4)),
     }
 
 
@@ -382,6 +427,19 @@ def test_large_validated_socket_finding_set_does_not_change_correlation(make_con
     assert len(report.findings) == 1503
     conclusion, = report.conclusions
     assert conclusion.supporting_findings == ("NET_006.internet", "NET_009.internet")
+
+
+def test_correlation_rejects_an_execution_of_another_snapshot(make_context, make_result, make_ping):
+    from network_diagnostic.diagnostic_analysis.correlation import correlate_findings
+
+    context = make_context(**full_scenario(make_result, make_ping))
+    execution = replace(
+        execute_rules(context, ANALYSIS_RULES), snapshot_id="9b2e4c1a-7d3f-4a5b-8c6d-1e2f3a4b5c6d",
+    )
+
+    with pytest.raises(ValueError) as caught:
+        correlate_findings(context, execution)
+    assert "different snapshots" in str(caught.value)
 
 
 def test_correlation_does_not_modify_execution_objects(make_context, make_result, make_ping):

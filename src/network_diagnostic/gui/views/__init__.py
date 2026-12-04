@@ -1,0 +1,1 @@
+"""Netrivux view implementations."""

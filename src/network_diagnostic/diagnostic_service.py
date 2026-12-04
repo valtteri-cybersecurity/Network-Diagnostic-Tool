@@ -39,13 +39,20 @@ an AnalysisReport. It runs no command, collects nothing and does not modify the
 snapshot; an invalid snapshot raises ValueError.
 """
 
-from typing import Sequence
-
-from network_diagnostic.common.deadline import call_with_deadline
-from network_diagnostic.common.exceptions import ValidationError
-from network_diagnostic.common.validation import validate_host
+from network_diagnostic.common.deadline import call_with_deadline, deadline_from_budget
+from network_diagnostic.common.exceptions import CollectionCancelledError, ValidationError
+from network_diagnostic.common.models import ExecutionStatus
+from network_diagnostic.common.presentation import diagnostic_display_text
+from network_diagnostic.common.validation import MAX_DIAGNOSTIC_TARGETS, validate_host
+from network_diagnostic.diagnostic_analysis.models import (
+    AnalysisReport, CorrelationDecision, CorrelationEvaluation, CorrelationReasonCode, DiagnosticConclusion,
+    DiagnosticFinding, EvaluationReasonCode, EvaluationStatus, Evidence, EvidenceStrength, FindingKey,
+    RuleEvaluation, Severity,
+)
 # Public analysis entry point; implemented in the analysis package.
 from network_diagnostic.diagnostic_analysis.report_builder import analyze_snapshot
+from network_diagnostic.diagnostic_analysis.rules import RULESET_VERSION as ANALYSIS_RULESET_VERSION
+from network_diagnostic.diagnostic_analysis.serialization import report_to_dict
 from network_diagnostic.diagnostics.dns import analysis as dns_analysis
 from network_diagnostic.diagnostics.dns import collector as dns_collector
 from network_diagnostic.diagnostics.dns.collector import (
@@ -55,7 +62,7 @@ from network_diagnostic.diagnostics.dns.models import (
     DnsAddressResult, DnsConfiguration, DnsLatencyResult, DnsQueryResult,
 )
 from network_diagnostic.diagnostics.icmp import collector as icmp_collector
-from network_diagnostic.diagnostics.icmp.models import PingResult
+from network_diagnostic.diagnostics.icmp.models import PacketLossStatus, PingResult
 from network_diagnostic.diagnostics.interfaces import collector as interfaces_collector
 from network_diagnostic.diagnostics.interfaces.models import (
     InterfaceStatisticsReport, LocalIpConfiguration, NetworkInterface,
@@ -68,13 +75,21 @@ from network_diagnostic.diagnostics.system import collector as system_collector
 from network_diagnostic.diagnostics.system.models import SystemInfo
 # Public snapshot entry point and its default; implemented in the snapshot package.
 from network_diagnostic.snapshot.collector import DEFAULT_PING_TARGETS, collect_diagnostic_snapshot
+from network_diagnostic.snapshot.models import CollectionIssue, CollectionResult, DiagnosticSnapshot
+from network_diagnostic.snapshot.serialization import snapshot_to_dict
+from network_diagnostic.snapshot.status import CollectionStatus
 
 __all__ = [
-    "ADDRESS_LOOKUP_HOSTNAMES", "DEFAULT_DNS_HOSTNAME", "DEFAULT_PING_TARGETS",
-    "analyze_snapshot", "collect_diagnostic_snapshot", "get_connection_status", "get_dns_configuration",
+    "ADDRESS_LOOKUP_HOSTNAMES", "ANALYSIS_RULESET_VERSION", "DEFAULT_DNS_HOSTNAME", "DEFAULT_PING_TARGETS", "MAX_DIAGNOSTIC_TARGETS",
+    "AnalysisReport", "CollectionCancelledError", "CollectionIssue", "CollectionResult", "CollectionStatus",
+    "CorrelationDecision", "CorrelationEvaluation", "CorrelationReasonCode", "DiagnosticConclusion",
+    "DiagnosticFinding", "DiagnosticSnapshot", "EvaluationReasonCode", "EvaluationStatus", "Evidence",
+    "EvidenceStrength", "ExecutionStatus", "FindingKey", "PacketLossStatus", "RuleEvaluation", "Severity",
+    "ValidationError",
+    "analyze_snapshot", "collect_diagnostic_snapshot", "diagnostic_display_text", "get_connection_status", "get_dns_configuration",
     "get_interface_statistics", "get_listening_ports", "get_local_ip_configuration",
     "get_network_interfaces", "get_routing_snapshot", "get_system_info", "lookup_ip_addresses",
-    "run_dns_latency_test", "run_dns_query", "run_ping_diagnostic",
+    "report_to_dict", "run_dns_latency_test", "run_dns_query", "run_ping_diagnostic", "snapshot_to_dict",
 ]
 
 
@@ -120,28 +135,28 @@ def run_dns_latency_test(hostname: str = DEFAULT_DNS_HOSTNAME) -> DnsLatencyResu
     return result
 
 
-def lookup_ip_addresses(hostnames: Sequence[str] = ADDRESS_LOOKUP_HOSTNAMES) -> list[DnsAddressResult]:
-    """Look up the IPv4 and IPv6 addresses of each hostname, in the given order.
+def lookup_ip_addresses(
+    hostnames: list[str] | tuple[str, ...] = ADDRESS_LOOKUP_HOSTNAMES, *, time_budget: float = 80,
+) -> list[DnsAddressResult]:
+    """Look up at most four hosts in order under one monotonic time budget.
 
-    All hostnames are validated before any lookup, and an invalid one raises
-    ValidationError. IPv4 and IPv6 are looked up independently: the `ipv4` and
-    `ipv6` family results keep their own status, addresses and error_code, and
-    a failure of one family keeps the addresses of the other in the legacy
-    lists. execution_status is COMPLETED only when both families completed;
-    otherwise it is TIMEOUT or FAILED and error/error_code describe the first
-    failed family. A failed lookup does not stop the others.
-    Accepts a list or a tuple of hostnames.
+    The budget is in seconds (0 < budget <= 600). All inputs are validated
+    before collection. Each family keeps its own result, including SKIPPED
+    with time_budget_exhausted when it could not start. Completed data is kept
+    even when another family or hostname times out.
     """
-    if not isinstance(hostnames, (list, tuple)):
+    if type(hostnames) not in (list, tuple):
         raise ValidationError("hostnames must be a list or tuple of strings")
-
+    hostnames = tuple(hostnames[:MAX_DIAGNOSTIC_TARGETS + 1])
+    if len(hostnames) > MAX_DIAGNOSTIC_TARGETS:
+        raise ValidationError("at most four hostnames are allowed")
     for hostname in hostnames:
         validate_host(hostname)
 
+    deadline = deadline_from_budget(time_budget)
     results = []
     for hostname in hostnames:
-        results.append(dns_collector.lookup_addresses(hostname))
-
+        results.append(dns_collector.lookup_addresses(hostname, deadline=deadline))
     return results
 
 

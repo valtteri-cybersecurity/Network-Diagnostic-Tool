@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="130" viewBox="0 0 560 130" role="img" aria-label="Netrivux">
+ <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#E4EDE6"/><stop offset=".45" stop-color="#39FF14"/><stop offset="1" stop-color="#00D96F"/></linearGradient></defs>
+ <path d="M8 96 L42 20 L67 83 L91 13 L116 88 L146 28 L124 105 L93 105 L68 54 L49 105 Z" fill="url(#g)"/>
+ <path d="M16 112 L71 83 M103 30 L151 4 L132 35" fill="none" stroke="#39FF14" stroke-width="3"/>
+ <text x="151" y="91" fill="url(#g)" font-family="DejaVu Sans, sans-serif" font-size="67" font-weight="700" font-style="italic" letter-spacing="-3">Netrivux</text>
+</svg>

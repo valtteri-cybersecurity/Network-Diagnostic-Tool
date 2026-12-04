@@ -93,7 +93,7 @@ def _detach_ping(legacy):
         packet_loss_percent=legacy.packet_loss_percent, min_rtt_ms=legacy.min_rtt_ms,
         avg_rtt_ms=legacy.avg_rtt_ms, max_rtt_ms=legacy.max_rtt_ms, mdev_ms=legacy.mdev_ms,
         reachable=legacy.reachable, packet_loss_status=legacy.packet_loss_status,
-        icmp_errors=legacy.icmp_errors,
+        icmp_errors=legacy.icmp_errors, address_family=legacy.address_family,
     )
 
 

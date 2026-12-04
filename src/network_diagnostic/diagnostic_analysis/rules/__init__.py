@@ -36,7 +36,7 @@ from network_diagnostic.diagnostic_analysis.rules.system import (
     evaluate_time_budget_exhausted, evaluate_unavailable_diagnostic_tool, evaluate_untrusted_diagnostic_tool,
 )
 
-RULESET_VERSION = "0.8.0"
+RULESET_VERSION = "0.9.1"
 
 ANALYSIS_RULES = (
     RuleDefinition("SYS_001", evaluate_technical_collection_failure),
@@ -87,6 +87,10 @@ ANALYSIS_RULES = (
 
 # What this ruleset does not cover; reported in every AnalysisReport it produces.
 RULESET_LIMITATIONS = (
+    "An empty address-family lookup or a resolv.conf file without nameserver entries does not establish "
+    "a network failure. Rejected nameserver entries prevent claims about an absent or complete configuration.",
+    "IPv4 loopback correlation requires a recorded IPv4 ping destination. "
+    "Ping error events and counts of lost Echo Replies are separate observations.",
     "The rules cover the snapshot collection (SYS), ICMP responses, packet loss and ICMP errors (NET), DNS "
     "lookups and responses (DNS), cumulative interface error and drop counters (LINK), socket bindings "
     "(SEC), kernel interface state (IFACE), local addresses (IP) and IPv4 main-table default routes (ROUTE). "

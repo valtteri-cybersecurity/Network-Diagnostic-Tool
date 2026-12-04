@@ -76,6 +76,8 @@ def ping_evidence(result) -> tuple:
     items.append(Evidence(operation_id, "avg_rtt_ms", value.avg_rtt_ms, target, "ms"))
     items.append(Evidence(operation_id, "max_rtt_ms", value.max_rtt_ms, target, "ms"))
     items.append(Evidence(operation_id, "mdev_ms", value.mdev_ms, target, "ms"))
+    if value.address_family is not None:
+        items.append(Evidence(operation_id, "address_family", value.address_family, target))
     items.append(Evidence(operation_id, "icmp_errors", value.icmp_errors, target))
     return tuple(items)
 
@@ -117,10 +119,10 @@ def _family_evidence(items, hostname, name, family) -> None:
     if family.addresses is None:
         return
     items.append(Evidence(ADDRESS_LOOKUP_OPERATION, name + ".address_count", len(family.addresses), hostname))
-    seen = []
+    seen = set()
     for address in family.addresses:
         if address not in seen:
-            seen.append(address)
+            seen.add(address)
             items.append(Evidence(ADDRESS_LOOKUP_OPERATION, name + ".address", address, hostname))
 
 

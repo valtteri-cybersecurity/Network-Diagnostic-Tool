@@ -478,6 +478,9 @@ def validate_ping_value(value, target) -> None:
     _count(value.packets_sent)
     _count(value.packets_received)
     _count(value.icmp_errors)
+    family = value.address_family
+    if family is not None and (type(family) is not int or family not in (4, 6)):
+        _fail("ping address_family must be 4, 6 or None")
     if (
         value.packets_sent is not None and value.packets_received is not None
         and value.packets_received > value.packets_sent

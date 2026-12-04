@@ -5,7 +5,7 @@ from enum import Enum
 from typing import Optional
 
 from network_diagnostic.diagnostic_analysis.models import EvaluationReasonCode
-from network_diagnostic.snapshot.models import CollectionResult, DiagnosticSnapshot, _copy_snapshot_for_analysis
+from network_diagnostic.snapshot.models import CollectionResult, DiagnosticSnapshot, _capture_snapshot, _copy_snapshot
 from network_diagnostic.snapshot.status import (
     COLLECTION_ISSUE_MESSAGES, CollectionStatus, SKIPPED_ISSUE_CODES, TIMEOUT_ISSUE_CODES,
 )
@@ -62,8 +62,7 @@ class AnalysisContext:
     _working: bool = field(init=False, repr=False, compare=False)
 
     def __init__(self, snapshot: DiagnosticSnapshot) -> None:
-        owned = _copy_snapshot_for_analysis(snapshot)
-        owned.validate()
+        owned = _capture_snapshot(snapshot)
         object.__setattr__(self, "_snapshot", owned)
         object.__setattr__(self, "_working", False)
 
@@ -71,7 +70,7 @@ class AnalysisContext:
     def _for_rule(cls, snapshot: DiagnosticSnapshot) -> "AnalysisContext":
         """Expose a disposable working copy of the validated observations."""
         context = object.__new__(cls)
-        object.__setattr__(context, "_snapshot", _copy_snapshot_for_analysis(snapshot))
+        object.__setattr__(context, "_snapshot", _copy_snapshot(snapshot))
         object.__setattr__(context, "_working", True)
         return context
 
@@ -80,7 +79,7 @@ class AnalysisContext:
         """Return the rule's working snapshot or a detached public view."""
         if self._working:
             return self._snapshot
-        return _copy_snapshot_for_analysis(self._snapshot)
+        return _copy_snapshot(self._snapshot)
 
 
 def _owned_context(context: AnalysisContext) -> AnalysisContext:

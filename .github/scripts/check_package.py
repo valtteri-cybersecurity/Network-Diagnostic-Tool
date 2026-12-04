@@ -23,6 +23,11 @@ REQUIRED_FILES = (
     "network_diagnostic/cli/main.py",
     "network_diagnostic/infrastructure/command_runner.py",
     "network_diagnostic/snapshot/collector.py",
+    "network_diagnostic/gui/__main__.py",
+    "network_diagnostic/gui/launcher.py",
+    "network_diagnostic/gui/resources/neon_dark.qss",
+    "network_diagnostic/gui/resources/icons/netrivux-logo.svg",
+    "network_diagnostic/gui/resources/icons/app.svg",
 )
 # Name parts that must never be packaged (agent instructions, local settings, plans, secrets).
 FORBIDDEN_PARTS = (

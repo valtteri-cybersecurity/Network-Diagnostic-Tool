@@ -627,8 +627,7 @@ def test_display_ping_report_explains_total_loss_with_icmp_errors(capsys):
 
     text = capsys.readouterr().out
     assert (
-        "No replies were received, but 3 ICMP error messages were reported "
-        "(for example, destination unreachable)." in text
+        "No Echo Replies were received. Ping reported 3 error events." in text
     )
     assert "did not respond" not in text
     assert f"{'icmp errors':<20}: 3" in text

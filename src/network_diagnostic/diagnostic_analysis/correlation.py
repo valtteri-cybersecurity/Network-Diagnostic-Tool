@@ -10,7 +10,7 @@ from ipaddress import ip_address
 from network_diagnostic.common.exceptions import ValidationError
 from network_diagnostic.common.validation import validate_host
 from network_diagnostic.diagnostic_analysis.context import (
-    AnalysisContext, address_lookup_result, is_field_usable, is_usable,
+    AnalysisContext, is_field_usable, is_usable,
 )
 from network_diagnostic.diagnostic_analysis.engine import RuleExecutionResult
 from network_diagnostic.diagnostic_analysis.models import (
@@ -157,6 +157,8 @@ def _loopback_check(context, link, ping):
         return CorrelationReasonCode.EVIDENCE_MISMATCH
     if Evidence("ping.localhost", "packets_received", 0, "localhost", "packets") not in ping.evidence:
         return CorrelationReasonCode.EVIDENCE_MISMATCH
+    if Evidence("ping.localhost", "address_family", 4, "localhost") not in ping.evidence:
+        return CorrelationReasonCode.EVIDENCE_MISMATCH
     return _loopback_identity(context.snapshot)
 
 
@@ -180,10 +182,12 @@ def _loopback(context, findings, _statuses, conclusions, limitations, evaluation
 
 
 def _same_name_has_address(context, hostname):
-    lookup = address_lookup_result(context, hostname)
-    # Validated legacy lists agree with per-family results. A failed family
-    # has an empty list, including in an otherwise usable partial result.
-    return is_usable(lookup) and bool(lookup.value.ipv4_addresses or lookup.value.ipv6_addresses)
+    for lookup in context.snapshot.dns_addresses:
+        if lookup.target.lower() != hostname.lower() or not is_usable(lookup):
+            continue
+        if lookup.value.ipv4_addresses or lookup.value.ipv6_addresses:
+            return True
+    return False
 
 
 def _is_lookup_name(hostname):
@@ -219,13 +223,14 @@ CORR_003_DISAGREE = "CORR_003 was withheld because the lookup names or reported 
 def _dns_check(context, query, response_finding, response):
     """None when every check passes, otherwise the reason code of the first failed check."""
     hostname = context.snapshot.dns_query.target
-    if hostname != context.snapshot.dns_latency.target:
+    latency_hostname = context.snapshot.dns_latency.target
+    if hostname.lower() != latency_hostname.lower():
         return CorrelationReasonCode.TARGET_MISMATCH
     if not _is_lookup_name(hostname):
         return CorrelationReasonCode.EVIDENCE_MISMATCH
     if Evidence("dns.query", "resolved", False, hostname) not in query.evidence:
         return CorrelationReasonCode.EVIDENCE_MISMATCH
-    if not _dns_response_matches(response_finding, response, hostname):
+    if not _dns_response_matches(response_finding, response, latency_hostname):
         return CorrelationReasonCode.EVIDENCE_MISMATCH
     if _same_name_has_address(context, hostname):
         return CorrelationReasonCode.COUNTER_EVIDENCE
@@ -306,9 +311,9 @@ def _icmp(_context, findings, _statuses, conclusions, limitations, evaluations):
             continue
         _formed(evaluations, conclusions, _conclusion(
             correlation_id,
-            "The same ICMP measurement reported both partial Echo Reply loss and ICMP error messages.",
+            "The same ICMP measurement reported both partial Echo Reply loss and ping error events.",
             loss, errors,
-            "The short measurement does not identify the device that reported the errors or why replies were missing.",
+            "The error count does not measure lost probes or identify why replies were missing.",
         ), loss, errors)
 
 
@@ -320,7 +325,10 @@ def correlate_findings(context: AnalysisContext, execution: RuleExecutionResult)
 
     Every candidate correlation gets exactly one CorrelationEvaluation (formed,
     withheld or not evaluated); a withheld reason code names the first failed check.
+    Raises ValueError when the execution belongs to another snapshot than the context's.
     """
+    if execution.snapshot_id != context.snapshot.snapshot_id:
+        raise ValueError("the rule execution and the analysis context refer to different snapshots")
     findings = _finding_index(execution)
     statuses = {}
     for evaluation in execution.evaluations:

@@ -154,6 +154,7 @@ def test_gateway_measurement_without_replies(monkeypatch):
         Evidence("ping.gateway", "packets_sent", 3, "gateway", "packets"),
         Evidence("ping.gateway", "packets_received", 0, "gateway", "packets"),
         Evidence("ping.gateway", "packet_loss_percent", 100.0, "gateway", "%"),
+        Evidence("ping.gateway", "address_family", 4, "gateway"),
         Evidence("ping.gateway", "icmp_errors", 3, "gateway"),
     )
     assert "does not establish a gateway failure" in finding.description

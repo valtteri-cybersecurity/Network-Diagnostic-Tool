@@ -156,8 +156,9 @@ def evaluate_ipv4_route_summary(context: AnalysisContext) -> RuleResult:
     return _matched(
         rule_id, "IPv4 route summary differs from captured default routes",
         "The routing summary's interface and gateway pair has no counterpart among the captured IPv4 "
-        "unicast default routes in the main table.",
-        tuple(items), Severity.WARNING,
+        "unicast default routes in the main table. These values were collected separately and may reflect "
+        "different network states; this difference does not establish a routing failure.",
+        tuple(items),
     )
 
 

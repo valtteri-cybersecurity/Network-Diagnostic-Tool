@@ -79,7 +79,7 @@ def test_rules_are_registered_once_in_their_order():
         "ROUTE_001", "ROUTE_002", "ROUTE_003", "ROUTE_004", "ROUTE_005", "ROUTE_006",
     ]
     assert len(set(rule_ids)) == len(rule_ids)
-    assert RULESET_VERSION == "0.8.0"
+    assert RULESET_VERSION == "0.9.1"
 
 
 def test_every_snapshot_code_has_exactly_one_classification():
@@ -342,8 +342,9 @@ def test_missing_resolvectl_part_is_a_partial_collection(make_context, make_resu
     assert partial[0].finding_id == "SYS_006.4.partial"
     assert partial[0].severity is Severity.INFO
     assert partial[0].description == (
-        "The DNS configuration diagnostic returned usable data, but these parts are missing: resolver_servers. "
-        "Only the remaining parts were analysed; a partial collection does not show a partial network fault."
+        "The DNS configuration diagnostic returned usable data, but these parts are incomplete or unavailable: "
+        "resolver_servers. Usable observations were analysed; a partial collection does not show a partial "
+        "network fault."
     )
     assert len(execution.findings) == 2
 
@@ -367,7 +368,7 @@ def test_partial_routing_names_every_missing_part_once(make_context, make_result
     )
     # ... but the coverage note names every missing part.
     partial = findings_of(execution, "SYS_006", "routing")[0]
-    assert "missing: routes, interface, ip_address, gateway." in partial.description
+    assert "incomplete or unavailable: routes, interface, ip_address, gateway." in partial.description
     assert partial.evidence == collection_evidence(result)
     assert len(execution.findings) == 2
 
@@ -394,7 +395,7 @@ def test_several_issues_with_one_code_give_one_finding(make_context, make_result
         Evidence("local_addresses", "interfaces.issue_code", "parsing_failed"),
         Evidence("local_addresses", "addresses.issue_code", "parsing_failed"),
     )
-    assert "missing: interfaces, addresses." in findings_of(execution, "SYS_006", "local_addresses")[0].description
+    assert "incomplete or unavailable: interfaces, addresses." in findings_of(execution, "SYS_006", "local_addresses")[0].description
 
 
 def ipv4_only_lookup(make_result, ipv6_code, ipv6_status=ExecutionStatus.FAILED):
@@ -411,7 +412,7 @@ def test_ipv4_lookup_succeeded_and_ipv6_lookup_failed(make_context, make_result)
 
     assert finding_ids(execution) == ["SYS_001.6.command_timeout", "SYS_006.6.partial"]
     assert execution.findings[0].severity is Severity.WARNING
-    assert "missing: ipv6." in execution.findings[1].description
+    assert "incomplete or unavailable: ipv6." in execution.findings[1].description
 
 
 def test_ipv6_part_skipped_by_the_time_budget(make_context, make_result):
@@ -748,4 +749,4 @@ def test_partial_part_with_two_causes_is_named_once(make_context, make_result):
     assert finding_ids(execution) == [
         "SYS_001.1.command_execution_failed", "SYS_001.1.parsing_failed", "SYS_006.1.partial",
     ]
-    assert "missing: routes, interface, ip_address, gateway." in execution.findings[2].description
+    assert "incomplete or unavailable: routes, interface, ip_address, gateway." in execution.findings[2].description

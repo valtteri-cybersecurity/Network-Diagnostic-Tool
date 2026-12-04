@@ -625,3 +625,49 @@ def test_export_revalidates_the_optional_system_observation_type():
     with pytest.raises(ValueError) as caught:
         snapshot_to_dict(snapshot)
     assert "SystemInfo" in str(caught.value)
+
+
+@pytest.mark.parametrize("family", [4, 6])
+def test_known_ping_family_is_exported_in_schema_2_only(family):
+    snapshot = make_snapshot(pings=(ping("google.com", address_family=family),))
+
+    assert "address_family" not in snapshot_to_dict(snapshot)["pings"][0]["value"]
+    assert snapshot_to_dict(snapshot, schema_version=2)["pings"][0]["value"]["address_family"] == family
+
+
+@pytest.mark.parametrize("family", [True, "6", 5])
+def test_invalid_ping_family_is_rejected_after_snapshot_construction(family):
+    snapshot = make_snapshot(pings=(ping("google.com"),))
+    snapshot.pings[0].value.address_family = family
+
+    with pytest.raises(ValueError) as caught:
+        snapshot_to_dict(snapshot, schema_version=2)
+
+    assert "ping address_family" in str(caught.value)
+
+
+def test_snapshot_export_reads_the_validated_copy_after_original_changes(monkeypatch):
+    snapshot = make_snapshot()
+    validate = DiagnosticSnapshot.validate
+
+    def change_original_after_validation(captured):
+        assert captured is not snapshot
+        validate(captured)
+        snapshot.routing.value.hostname = "changed"
+        snapshot.interfaces.value.clear()
+
+    monkeypatch.setattr(DiagnosticSnapshot, "validate", change_original_after_validation)
+    exported = snapshot_to_dict(snapshot, schema_version=2)
+
+    assert exported["routing"]["value"]["hostname"] == "host"
+    assert exported["interfaces"]["value"][0]["device"] == "eth0"
+
+
+def test_snapshot_export_checks_resource_limits_before_validation(monkeypatch):
+    snapshot = make_snapshot()
+    monkeypatch.setattr("network_diagnostic.snapshot.models._MAX_NODES", 10)
+
+    with pytest.raises(ValueError) as caught:
+        snapshot_to_dict(snapshot)
+
+    assert "structure limits" in str(caught.value)

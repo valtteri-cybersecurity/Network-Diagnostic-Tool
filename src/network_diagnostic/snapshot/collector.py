@@ -4,10 +4,11 @@ import sys
 import time
 import uuid
 from datetime import datetime, timezone
+from typing import Callable
 
 from network_diagnostic.common.deadline import call_with_deadline
-from network_diagnostic.common.exceptions import PART_ERRORS, ValidationError, diagnostic_error_code
-from network_diagnostic.common.validation import is_valid_dns_target_structure, validate_host
+from network_diagnostic.common.exceptions import PART_ERRORS, CollectionCancelledError, ValidationError, diagnostic_error_code
+from network_diagnostic.common.validation import MAX_DIAGNOSTIC_TARGETS, is_valid_dns_target_structure, validate_host
 from network_diagnostic.diagnostics.dns import collector as dns_collector
 from network_diagnostic.diagnostics.dns.collector import (
     ADDRESS_LOOKUP_HOSTNAMES, DEFAULT_DNS_HOSTNAME, get_dns_configuration,
@@ -31,7 +32,7 @@ from network_diagnostic.snapshot.models import (
 from network_diagnostic.snapshot.status import COLLECTION_SOURCES, CollectionStatus
 
 DEFAULT_PING_TARGETS = ("localhost", "gateway", "internet", "google.com")
-_MAX_TARGETS = 4
+_MAX_TARGETS = MAX_DIAGNOSTIC_TARGETS
 
 
 def _is_linux() -> bool:
@@ -79,9 +80,8 @@ def _validate_snapshot_request(ping_targets, address_hostnames, dns_hostname, fl
     """Validate every argument and return the targets as new tuples."""
     if type(ping_targets) not in (list, tuple) or type(address_hostnames) not in (list, tuple):
         raise ValidationError("targets must be a list or tuple of strings")
-    ping_targets = tuple(ping_targets)
-    address_hostnames = tuple(address_hostnames)
-
+    ping_targets = tuple(ping_targets[:_MAX_TARGETS + 1])
+    address_hostnames = tuple(address_hostnames[:_MAX_TARGETS + 1])
     if len(ping_targets) > _MAX_TARGETS or len(address_hostnames) > _MAX_TARGETS:
         raise ValidationError("at most four targets are allowed per group")
     for target in ping_targets:
@@ -198,6 +198,7 @@ def collect_diagnostic_snapshot(
     include_local_addresses: bool = False,
     include_dns_configuration: bool = False,
     include_interface_statistics: bool = False,
+    cancel_requested: Callable[[], bool] | None = None,
 ) -> DiagnosticSnapshot:
     """Collect one DiagnosticSnapshot, running the operations one after another.
 
@@ -206,6 +207,10 @@ def collect_diagnostic_snapshot(
     flag set to True, so the default request is unchanged), pings
     in the requested order, DNS query, DNS latency, address lookups in the
     requested order.
+    cancel_requested is checked before each operation and after the last.
+    A true result raises CollectionCancelledError without returning a snapshot.
+    An operation already in progress completes or follows its timeout cleanup.
+
     Invalid input raises ValidationError before any command runs. On other
     platforms than Linux no command runs and requested operations are
     UNSUPPORTED. Operations that are not requested are NOT_COLLECTED.
@@ -239,6 +244,14 @@ def collect_diagnostic_snapshot(
     )
     _validate_time_budget(time_budget)
 
+    if cancel_requested is not None and not callable(cancel_requested):
+        raise ValidationError("cancel_requested must be callable or None")
+
+    def check_cancel():
+        if cancel_requested is not None and cancel_requested():
+            raise CollectionCancelledError("Diagnostic collection was cancelled")
+
+    check_cancel()
     snapshot_id = _new_snapshot_id()
     started_at = _utc_now()
     start = _monotonic()
@@ -248,66 +261,69 @@ def collect_diagnostic_snapshot(
         deadline = start + time_budget
     linux = _is_linux()
 
+    def collect(operation_id, kind, target, requested, function, interpret, arguments=()):
+        check_cancel()
+        return _collect(operation_id, kind, target, requested, linux, function, interpret, deadline, arguments)
+
     local_system_info = None
     if include_system_info:
+        check_cancel()
         if _deadline_passed(deadline):
             local_system_info = SystemInfo(issues=(SystemInfoIssue("system", "time_budget_exhausted"),))
         else:
             # Bounded local file reads; they are not interrupted once started.
             local_system_info = collect_system_info()
 
-    routing = _collect(
-        "routing", "routing", None, include_routing, linux,
-        get_routing_snapshot, interpret_routing, deadline,
+    routing = collect(
+        "routing", "routing", None, include_routing,
+        get_routing_snapshot, interpret_routing,
     )
-    interfaces = _collect(
-        "interfaces", "interfaces", None, include_interfaces, linux,
-        get_network_interfaces, interpret_interfaces, deadline,
+    interfaces = collect(
+        "interfaces", "interfaces", None, include_interfaces,
+        get_network_interfaces, interpret_interfaces,
     )
-    listening_sockets = _collect(
-        "listening_sockets", "listening_sockets", None, include_listening_sockets, linux,
-        get_listening_ports, interpret_sockets, deadline,
+    listening_sockets = collect(
+        "listening_sockets", "listening_sockets", None, include_listening_sockets,
+        get_listening_ports, interpret_sockets,
     )
-    local_addresses = _collect(
-        "local_addresses", "local_addresses", None, include_local_addresses, linux,
+    local_addresses = collect(
+        "local_addresses", "local_addresses", None, include_local_addresses,
         get_local_ip_configuration, interpret_local_addresses,
-        deadline,
     )
-    dns_configuration = _collect(
-        "dns_configuration", "dns_configuration", None, include_dns_configuration, linux,
+    dns_configuration = collect(
+        "dns_configuration", "dns_configuration", None, include_dns_configuration,
         get_dns_configuration, interpret_dns_configuration,
-        deadline,
     )
-    interface_statistics = _collect(
-        "interface_statistics", "interface_statistics", None, include_interface_statistics, linux,
+    interface_statistics = collect(
+        "interface_statistics", "interface_statistics", None, include_interface_statistics,
         get_interface_statistics, interpret_interface_statistics,
-        deadline,
     )
     ping_results = []
     for alias in ping_targets:
-        result = _collect(
-            f"ping.{alias}", "ping", alias, True, linux,
-            run_ping_diagnostic, interpret_ping, deadline, arguments=(alias,),
+        result = collect(
+            f"ping.{alias}", "ping", alias, True,
+            run_ping_diagnostic, interpret_ping, arguments=(alias,),
         )
         ping_results.append(result)
     pings = tuple(ping_results)
-    dns_query = _collect(
-        "dns.query", "dns.query", dns_hostname, include_dns_query, linux,
-        dns_collector.dns_query, interpret_dns_query, deadline, arguments=(dns_hostname,),
+    dns_query = collect(
+        "dns.query", "dns.query", dns_hostname, include_dns_query,
+        dns_collector.dns_query, interpret_dns_query, arguments=(dns_hostname,),
     )
-    dns_latency = _collect(
-        "dns.latency", "dns.latency", dns_hostname, include_dns_latency, linux,
-        dns_collector.dns_latency, interpret_dns_latency, deadline, arguments=(dns_hostname,),
+    dns_latency = collect(
+        "dns.latency", "dns.latency", dns_hostname, include_dns_latency,
+        dns_collector.dns_latency, interpret_dns_latency, arguments=(dns_hostname,),
     )
     address_results = []
     for hostname in address_hostnames:
-        result = _collect(
-            f"dns.addresses:{hostname}", "dns.addresses", hostname, True, linux,
-            dns_collector.lookup_addresses, interpret_dns_addresses, deadline, arguments=(hostname,),
+        result = collect(
+            f"dns.addresses:{hostname}", "dns.addresses", hostname, True,
+            dns_collector.lookup_addresses, interpret_dns_addresses, arguments=(hostname,),
         )
         address_results.append(result)
     dns_addresses = tuple(address_results)
 
+    check_cancel()
     finished_at = _utc_now()
     duration_seconds = _monotonic() - start
 

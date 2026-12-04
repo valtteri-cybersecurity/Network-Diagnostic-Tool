@@ -12,14 +12,14 @@ never read.
 - DNS_002 DNS Response Not Received: dns.latency failed with the measurement
   outcome dns_no_response. It is not a command timeout or a missing tool.
 - DNS_004 Resolver Configuration Limitation: a usable resolver configuration
-  with no accepted nameserver entry, or with more entries than glibc uses.
+  with an observed empty nameserver list, or with more retained entries than glibc uses.
   Local stub resolvers (127.0.0.53), per-link DNS and split DNS are not
   limitations, and a configured server is never the upstream of a query.
 - DNS_005, DNS_006, DNS_007: dig reported the response status NXDOMAIN,
   SERVFAIL or REFUSED. Only the status is reported, never its cause.
 - DNS_008 Address Family Lookup Failure: a completed lookup of one address
-  family returned no address. IPv4 and IPv6 are kept apart; a missing IPv6
-  address is common and not an IPv6 network fault.
+  family returned no address. IPv4 and IPv6 are kept apart; either family may
+  legitimately have no address, which does not establish a network fault.
 
 DNS_003 (elevated response time) is not implemented: the snapshot holds no
 accepted comparison basis for a DNS response time.
@@ -245,8 +245,9 @@ def evaluate_refused_response(context: AnalysisContext) -> RuleResult:
 
 DNS_004_EMPTY_TITLE = "No nameserver entry in resolver configuration"
 DNS_004_EMPTY_DESCRIPTION = (
-    "The resolv.conf file that was read has no accepted nameserver entry. "
-    "This observation alone does not show which servers the system resolver uses for a query."
+    "The resolv.conf file that was read has no nameserver entry, and no nameserver entries were rejected. "
+    "The GNU C library defaults to a nameserver on the local machine in this configuration. "
+    "This observation alone does not show which servers the system resolver uses or establish a DNS failure."
 )
 DNS_004_LIMIT_TITLE = "Nameserver entries beyond the resolver limit"
 DNS_004_LIMIT_DESCRIPTION = (
@@ -261,11 +262,17 @@ def evaluate_resolver_configuration_limitation(context: AnalysisContext) -> Rule
     if not is_usable(result):
         return _not_evaluable(DNS_004, CONFIGURATION_TARGET, result, "The resolver configuration read")
     count = len(result.value.nameservers)
+    if count <= GLIBC_NAMESERVER_LIMIT and field_availability(result, "nameservers") is not Availability.OBSERVED:
+        return _result(
+            DNS_004, EvaluationStatus.INSUFFICIENT_DATA, CONFIGURATION_TARGET,
+            "Some nameserver entries were rejected, so their absence or total usable count cannot be established.",
+            EvaluationReasonCode.INCOMPLETE_DATA,
+        )
     evidence = dns_configuration_evidence(result)
     findings = []
     if count == 0:
         findings.append(DiagnosticFinding(
-            finding_id="DNS_004.no_nameserver", rule_id=DNS_004, category=CATEGORY, severity=Severity.WARNING,
+            finding_id="DNS_004.no_nameserver", rule_id=DNS_004, category=CATEGORY, severity=Severity.INFO,
             title=DNS_004_EMPTY_TITLE, description=DNS_004_EMPTY_DESCRIPTION,
             evidence=_select(evidence, CONFIGURATION_FIELDS_EMPTY), target=CONFIGURATION_TARGET,
             discriminator="no_nameserver",
@@ -289,8 +296,8 @@ def evaluate_resolver_configuration_limitation(context: AnalysisContext) -> Rule
 
 DNS_008_IPV4_TITLE = "IPv4 address lookup returned no address"
 DNS_008_IPV4_DESCRIPTION = (
-    "The completed IPv4 address lookup returned an empty address list. "
-    "This observation alone does not show why no address was returned."
+    "The completed IPv4 address lookup returned an empty address list. A name can legitimately have no "
+    "IPv4 address, and this observation does not indicate an IPv4 network fault."
 )
 DNS_008_IPV6_TITLE = "IPv6 address lookup returned no address"
 DNS_008_IPV6_DESCRIPTION = (
@@ -301,16 +308,14 @@ DNS_008_IPV6_DESCRIPTION = (
 
 def _family_finding(position, name, result) -> DiagnosticFinding:
     fields = ("collection_status", name + ".execution_status", name + ".address_count")
-    severity = Severity.WARNING
     title = DNS_008_IPV4_TITLE
     description = DNS_008_IPV4_DESCRIPTION
     if name == "ipv6":
-        severity = Severity.INFO
         title = DNS_008_IPV6_TITLE
         description = DNS_008_IPV6_DESCRIPTION
     return DiagnosticFinding(
         finding_id=DNS_008 + "." + str(position) + "." + name, rule_id=DNS_008, category=CATEGORY,
-        severity=severity, title=title, description=description,
+        severity=Severity.INFO, title=title, description=description,
         evidence=_select(address_lookup_evidence(result), fields), target=result.operation_id,
         discriminator=name,
     )

@@ -64,7 +64,7 @@ from enum import Enum
 
 from network_diagnostic.common.models import ExecutionStatus
 from network_diagnostic.diagnostics.interfaces.models import MAX_COUNTER_VALUE
-from network_diagnostic.snapshot.models import DiagnosticSnapshot
+from network_diagnostic.snapshot.models import DiagnosticSnapshot, _capture_snapshot
 from network_diagnostic.snapshot.status import COLLECTION_ISSUE_MESSAGES, CollectionStatus
 
 _MAX_SAFE_INTEGER = 2**53 - 1
@@ -208,8 +208,8 @@ def _socket(item):
     }
 
 
-def _ping(value):
-    return {
+def _ping(value, schema_version):
+    data = {
         "target": _str(value.target, optional=False),
         "execution_status": _enum(value.execution_status),
         "packets_sent": _int(value.packets_sent),
@@ -222,6 +222,9 @@ def _ping(value):
         "reachable": _bool(value.reachable),
         "icmp_errors": _int(value.icmp_errors),
     }
+    if schema_version == 2 and value.address_family is not None:
+        data["address_family"] = _int(value.address_family)
+    return data
 
 
 def _dns_query(value):
@@ -416,7 +419,7 @@ def _value(result, schema_version):
     if operation_id == "interface_statistics":
         return _interface_statistics(value)
     if operation_id.startswith("ping."):
-        return _ping(value)
+        return _ping(value, schema_version)
     if operation_id == "dns.query":
         return _dns_query(value)
     if operation_id == "dns.latency":
@@ -520,13 +523,12 @@ def snapshot_to_dict(snapshot: DiagnosticSnapshot, schema_version: int = 1) -> d
     schema_version 1 (the default) keeps the original export contract;
     schema_version 2 adds structured issue codes and independent address
     families. Raises ValueError for any other schema version and when the
-    snapshot or any nested value is invalid.
+    snapshot or any nested value is invalid. Validates and projects a bounded,
+    detached copy. Synchronize concurrent writes if capture must be atomic.
     """
     if type(schema_version) is not int or schema_version not in SUPPORTED_SCHEMA_VERSIONS:
         raise ValueError("unsupported export schema version")
-    if type(snapshot) is not DiagnosticSnapshot:
-        raise ValueError("snapshot must be a DiagnosticSnapshot")
-    snapshot.validate()
+    snapshot = _capture_snapshot(snapshot)
 
     pings = []
     for result in snapshot.pings:

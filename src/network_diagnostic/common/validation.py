@@ -10,6 +10,7 @@ import math
 from network_diagnostic.common.exceptions import ValidationError
 
 MAX_HOSTNAME_LENGTH = 253
+MAX_DIAGNOSTIC_TARGETS = 4
 MAX_TIMEOUT_SECONDS = 60
 MAX_SHOWN_LENGTH = 64
 MAX_ARGUMENTS = 32
@@ -55,8 +56,8 @@ def _is_numeric_label(value: str) -> bool:
 
 def _shown(value: str) -> str:
     """Return at most MAX_SHOWN_LENGTH characters of value with escaped control characters."""
-    shown = repr(value[:MAX_SHOWN_LENGTH])
-    if len(value) > MAX_SHOWN_LENGTH:
+    shown = repr(str.__getitem__(value, slice(MAX_SHOWN_LENGTH)))
+    if str.__len__(value) > MAX_SHOWN_LENGTH:
         shown += "..."
     return shown
 
@@ -123,11 +124,16 @@ def _is_hostname(value: str) -> bool:
 
 def validate_host(value: str) -> None:
     """Accept an IPv4 literal, an IPv6 literal without scope, or an ASCII hostname."""
-    if not isinstance(value, str):
+    if type(value) is not str:
+        if issubclass(type(value), str):
+            raise ValidationError(f"Invalid host: {_shown(value)}")
         raise ValidationError("host must be a string")
 
     if value[:1] in ("-", "+", "@"):
         raise ValidationError(f"Invalid host: {_shown(value)} looks like a command option")
+
+    if len(value) > MAX_HOSTNAME_LENGTH + 1:
+        raise ValidationError(f"Invalid host: {_shown(value)}")
 
     if ":" in value:
         if _is_ipv6_address(value):

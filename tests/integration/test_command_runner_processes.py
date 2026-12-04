@@ -177,10 +177,23 @@ def test_run_command_gives_the_child_only_the_allowlisted_environment(monkeypatc
 
 
 def run_command_with_python(monkeypatch, code, **options):
-    """Run a Python snippet through run_command by registering a test-only command."""
+    """Run a Python snippet through run_command by registering a test-only command.
+
+    Standalone Python builds can derive their library prefix from argv[0]. The
+    run_command and its policy checks stay intact, but the child interpreter
+    gets its real executable name at the process seam instead of the alias.
+    """
     policy = command_runner.CommandPolicy(
         max_timeout=15, max_stdout_bytes=64 * 1024, argument_forms=(("-I", "-c", code),),
     )
+    bounded = command_runner._run_bounded
+
+    def run_with_executable_name(arguments, **kwargs):
+        arguments = list(arguments)
+        arguments[0] = sys.executable
+        return bounded(arguments, **kwargs)
+
+    monkeypatch.setattr(command_runner, "_run_bounded", run_with_executable_name)
     monkeypatch.setitem(command_runner.COMMAND_POLICIES, "python-test", policy)
     monkeypatch.setattr(command_runner, "_resolve_executable", Mock(return_value=sys.executable))
     return command_runner.run_command(["python-test", "-I", "-c", code], **options)

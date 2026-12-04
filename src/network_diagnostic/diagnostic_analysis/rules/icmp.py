@@ -6,8 +6,7 @@ The rule uses only the gateway ping of the snapshot (operation ping.gateway).
 It matches when a completed measurement sent packets, received no ICMP Echo
 Reply and reports 100 % loss. That is all it shows: not a failed gateway or
 router, a firewall, a broken internet connection or a local network outage.
-ICMP error messages (icmp_errors) are also no Echo Replies and do not change
-the outcome. Partial loss is not total no-response (NOT_MATCHED here).
+Ping error events (icmp_errors) are counted separately from Echo Replies. Partial loss is not total no-response (NOT_MATCHED here).
 
 The gateway ping targets the IPv4 default route gateway; when the collector
 could not determine it, the issue code is dependency_unavailable. That is
@@ -33,7 +32,7 @@ DESCRIPTION = (
     "The gateway did not return any ICMP Echo Replies during the completed measurement. "
     "This observation alone does not establish a gateway failure or a general network outage."
 )
-FINDING_FIELDS = ("collection_status", "packets_sent", "packets_received", "packet_loss_percent")
+FINDING_FIELDS = ("collection_status", "packets_sent", "packets_received", "packet_loss_percent", "address_family")
 
 UNUSABLE_REASONS = {
     Availability.TIME_BUDGET_EXHAUSTED: "The gateway ping was not started because the time budget ran out.",
@@ -214,7 +213,7 @@ def _matched(rule_id: str, name: str, finding: DiagnosticFinding):
 
 LOOPBACK_TITLE = "Loopback ICMP response not received"
 LOOPBACK_DESCRIPTION = (
-    "The loopback address 127.0.0.1 did not return any ICMP Echo Replies during the completed measurement. "
+    "The loopback probe did not receive any ICMP Echo Replies during the completed measurement. "
     "This observation alone does not establish the cause."
 )
 EXTERNAL_TITLE = "External ICMP response not received"
@@ -308,10 +307,10 @@ def evaluate_partial_packet_loss(context: AnalysisContext) -> RuleResult:
 
 # --- NET_009: ICMP errors observed --------------------------------------------------
 
-ICMP_ERRORS_TITLE = "ICMP error messages reported by ping"
+ICMP_ERRORS_TITLE = "Error events reported by ping"
 ICMP_ERRORS_DESCRIPTION = (
-    "The ping summary reported ICMP error messages during the completed measurement. "
-    "ICMP error messages are not Echo Replies, and the summary does not identify the error type or the device."
+    "The ping summary counted error events, which may include ICMP messages or local errors. "
+    "These events are not Echo Replies and do not count distinct lost probes."
 )
 
 
@@ -321,8 +320,7 @@ def _icmp_errors_one(rule_id: str, name: str, result):
         return evaluation, None
     target = _operation_target(name)
     count = result.value.icmp_errors
-    # None: the ping summary has no "+N errors" part, which is how ping reports none.
-    if count is None or count <= 0:
+    if count is None or count == 0:
         return RuleEvaluation(rule_id, EvaluationStatus.NOT_MATCHED, target), None
     # INFO: the error type and the reporting device are unknown (Tech Lead review, phase 16.4).
     finding = _make_finding(rule_id, name, result, Severity.INFO, ICMP_ERRORS_TITLE, ICMP_ERRORS_DESCRIPTION)

@@ -29,9 +29,14 @@ PACKAGE = "network_diagnostic"
 
 
 SERVICE = "network_diagnostic.diagnostic_service"
+JOBS = "network_diagnostic.diagnostic_jobs"
+REPORT_EXPORT = "network_diagnostic.diagnostic_analysis.serialization"
 
 
 CLI = "network_diagnostic.cli"
+
+GUI = "network_diagnostic.gui"
+GUI_VIEWS = f"{GUI}.views"
 
 
 INFRASTRUCTURE = "network_diagnostic.infrastructure"
@@ -73,7 +78,7 @@ DOMAIN_FILES = {
 }
 
 
-PACKAGE_MARKERS = [PACKAGE, CLI, INFRASTRUCTURE, COMMON, DIAGNOSTICS, SNAPSHOT, ANALYSIS]
+PACKAGE_MARKERS = [PACKAGE, CLI, INFRASTRUCTURE, COMMON, DIAGNOSTICS, SNAPSHOT, ANALYSIS, GUI, GUI_VIEWS]
 
 
 for marker_domain in DOMAINS:
@@ -203,16 +208,17 @@ def block_ui_modules():
 
 def test_package_contains_expected_modules():
     expected = {
-        PACKAGE, "network_diagnostic.__main__", SERVICE,
+        PACKAGE, "network_diagnostic.__main__", SERVICE, JOBS, REPORT_EXPORT,
         CLI, f"{CLI}.main", f"{CLI}.output",
         INFRASTRUCTURE, RUNNER, FILE_READER,
         COMMON, f"{COMMON}.deadline", f"{COMMON}.exceptions", f"{COMMON}.models", f"{COMMON}.parsing",
+        f"{COMMON}.presentation",
         f"{COMMON}.validation",
         DIAGNOSTICS,
         SNAPSHOT, f"{SNAPSHOT}.collector", f"{SNAPSHOT}.interpretation", f"{SNAPSHOT}.models",
         f"{SNAPSHOT}.section_validation", SERIALIZATION, f"{SNAPSHOT}.status",
         ANALYSIS, f"{ANALYSIS}.context", f"{ANALYSIS}.engine", f"{ANALYSIS}.evidence", f"{ANALYSIS}.models",
-        REPORT_BUILDER, ANALYSIS_RULES, f"{ANALYSIS_RULES}.dns", f"{ANALYSIS_RULES}.icmp",
+        REPORT_BUILDER, REPORT_EXPORT, ANALYSIS_RULES, f"{ANALYSIS_RULES}.dns", f"{ANALYSIS_RULES}.icmp",
         CORRELATION, f"{ANALYSIS}.route_observations", f"{ANALYSIS_RULES}.interface_ip", f"{ANALYSIS_RULES}.routing",
         f"{ANALYSIS_RULES}.sockets", f"{ANALYSIS_RULES}.statistics", f"{ANALYSIS_RULES}.system",
     }
@@ -220,6 +226,14 @@ def test_package_contains_expected_modules():
         expected.add(f"{DIAGNOSTICS}.{domain}")
         for kind in kinds:
             expected.add(domain_module(domain, kind))
+
+    expected.update({
+        GUI, "network_diagnostic.gui.__main__", f"{GUI}.app", f"{GUI}.controller", f"{GUI}.export",
+        f"{GUI}.findings_model", f"{GUI}.launcher", f"{GUI}.main_window", f"{GUI}.presentation",
+        f"{GUI}.resources", f"{GUI}.state", f"{GUI}.table_model", f"{GUI}.widgets",
+        GUI_VIEWS, f"{GUI_VIEWS}.analysis", f"{GUI_VIEWS}.diagnostics", f"{GUI_VIEWS}.home",
+        f"{GUI_VIEWS}.misc", f"{GUI_VIEWS}.network", f"{GUI_VIEWS}.reports",
+    })
 
     assert set(package_modules()) == expected
 
@@ -347,7 +361,7 @@ def test_engine_rejects_invalid_input_without_commands_output_or_ui_modules(
 # Every parser imports only pure standard modules, the shared helpers and its own models.
 PARSER_IMPORTS = {
     "icmp": {
-        f"{COMMON}.exceptions", f"{COMMON}.models", f"{COMMON}.parsing", f"{COMMON}.validation",
+        "ipaddress", f"{COMMON}.exceptions", f"{COMMON}.models", f"{COMMON}.parsing", f"{COMMON}.validation",
         domain_module("icmp", "models"),
     },
     "dns": {
@@ -391,7 +405,7 @@ def test_parsers_are_pure_and_independent_of_commands_and_ui(subprocess_run, sys
     assert captured.err == ""
 
 
-def test_service_layer_depends_only_on_diagnostics_snapshot_and_common():
+def test_service_layer_depends_only_on_engine_entry_points_and_models():
     imported = imported_modules(SERVICE)
 
     for module in imported:
@@ -399,7 +413,7 @@ def test_service_layer_depends_only_on_diagnostics_snapshot_and_common():
             allowed = (
                 module.startswith(COMMON + ".") or module == f"{SNAPSHOT}.collector"
                 or module.endswith(".collector") or module.endswith(".models") or module.endswith(".analysis")
-                or module == REPORT_BUILDER
+                or module in (REPORT_BUILDER, REPORT_EXPORT, ANALYSIS_RULES, SERIALIZATION, f"{SNAPSHOT}.status")
             )
             assert allowed, f"service imports {module}"
             assert not module.startswith(INFRASTRUCTURE), f"service imports {module}"
@@ -411,6 +425,15 @@ def test_service_layer_depends_only_on_diagnostics_snapshot_and_common():
         assert forbidden not in imported
     for domain in DOMAINS:
         assert domain_module(domain, "parser") not in imported
+
+
+def test_jobs_use_only_the_synchronous_service_and_common_helpers():
+    assert imported_modules(JOBS) == {
+        "dataclasses", "enum", "threading", SERVICE,
+        f"{COMMON}.deadline", f"{COMMON}.exceptions", f"{COMMON}.validation",
+    }
+    for module in engine_module_names() + [SERVICE]:
+        assert JOBS not in imported_modules(module)
 
 
 def test_service_layer_does_not_print_prompt_or_run_processes():
@@ -757,7 +780,8 @@ def test_service_layer_exposes_the_public_functions():
         "get_connection_status", "run_ping_diagnostic", "run_dns_query", "run_dns_latency_test",
         "lookup_ip_addresses", "get_listening_ports", "get_routing_snapshot", "get_network_interfaces",
         "get_system_info", "get_local_ip_configuration", "get_dns_configuration", "get_interface_statistics",
-        "collect_diagnostic_snapshot", "analyze_snapshot",
+        "collect_diagnostic_snapshot", "analyze_snapshot", "snapshot_to_dict", "report_to_dict",
+        "diagnostic_display_text",
     ):
         assert callable(getattr(diagnostic_service, name))
         assert name in diagnostic_service.__all__
@@ -783,7 +807,7 @@ ANALYSIS_STANDARD_MODULES = {"copy", "dataclasses", "enum", "ipaddress", "math",
 @pytest.mark.parametrize("name", [
     f"{ANALYSIS}.context", f"{ANALYSIS}.engine", f"{ANALYSIS}.evidence", f"{ANALYSIS}.models",
     CORRELATION, f"{ANALYSIS}.route_observations",
-    REPORT_BUILDER, ANALYSIS_RULES, f"{ANALYSIS_RULES}.dns", f"{ANALYSIS_RULES}.icmp",
+    REPORT_BUILDER, REPORT_EXPORT, ANALYSIS_RULES, f"{ANALYSIS_RULES}.dns", f"{ANALYSIS_RULES}.icmp",
     f"{ANALYSIS_RULES}.interface_ip", f"{ANALYSIS_RULES}.routing",
     f"{ANALYSIS_RULES}.sockets", f"{ANALYSIS_RULES}.statistics", f"{ANALYSIS_RULES}.system",
 ])
@@ -936,7 +960,7 @@ def test_snapshot_serialization_imports_only_models_and_pure_standard_modules():
     }
     for forbidden in ("json", "os", "pathlib", "subprocess", "logging", "socket", "PySide6", CLI, SERVICE):
         assert forbidden not in imported
-    assert SERIALIZATION not in imported_modules(SERVICE)
+    assert SERIALIZATION in imported_modules(SERVICE)
     assert SERIALIZATION not in imported_modules(f"{SNAPSHOT}.models")
     assert SERIALIZATION not in imported_modules(f"{SNAPSHOT}.collector")
 

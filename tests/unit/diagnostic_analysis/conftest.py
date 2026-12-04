@@ -41,11 +41,12 @@ def build_result(operation_id, status, value=None, issues=(), target=None):
 
 
 def build_ping(target, sent=4, received=4, loss=0.0, reachable=True, icmp_errors=None,
-               loss_status=PacketLossStatus.NO_LOSS):
+               loss_status=PacketLossStatus.NO_LOSS, address_family=None):
     """A COMPLETED ping result with the given values (None keeps a value missing)."""
     value = PingResult(
         target=target, execution_status=ExecutionStatus.COMPLETED, packets_sent=sent, packets_received=received,
         packet_loss_percent=loss, reachable=reachable, packet_loss_status=loss_status, icmp_errors=icmp_errors,
+        address_family=address_family,
     )
     return build_result("ping." + target, S.COMPLETED, value)
 

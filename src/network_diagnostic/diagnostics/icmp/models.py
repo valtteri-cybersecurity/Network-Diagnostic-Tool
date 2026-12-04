@@ -31,9 +31,11 @@ class PingResult:
     packet_loss_status: PacketLossStatus = PacketLossStatus.UNAVAILABLE
     latency_analysis: Optional[str] = None
     rtt_range_analysis: Optional[str] = None
-    # ICMP error messages such as "Destination Host Unreachable" (`+N errors`).
-    # None means that ping did not report an error count.
+    # Ping summary error events (`+N errors`), including ICMP and local errors.
+    # None means the count is unavailable. The count is independent of Echo Reply loss.
     icmp_errors: Optional[int] = None
     # Controlled code (a COLLECTION_ISSUE_MESSAGES key) of a technical failure.
     # None for a completed measurement, including total packet loss.
     error_code: Optional[str] = None
+    # IP version of the destination recorded by ping, or None when unknown.
+    address_family: Optional[int] = None

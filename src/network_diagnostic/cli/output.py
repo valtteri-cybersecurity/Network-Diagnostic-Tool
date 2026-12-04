@@ -190,8 +190,7 @@ def display_ping_report(result: PingResult) -> None:
         reason = printable(result.error)
     elif result.packet_loss_status is PacketLossStatus.TOTAL_LOSS and result.icmp_errors:
         reason = (
-            f"No replies were received, but {result.icmp_errors} ICMP error messages were "
-            "reported (for example, destination unreachable)."
+            f"No Echo Replies were received. Ping reported {result.icmp_errors} error events."
         )
     elif result.packet_loss_status is PacketLossStatus.PARTIAL_LOSS:
         reason = (

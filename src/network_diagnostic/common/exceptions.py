@@ -10,6 +10,10 @@ class ValidationError(DiagnosticError):
     """Raised when an input is rejected before any command is executed."""
 
 
+class CollectionCancelledError(DiagnosticError):
+    """The caller cancelled between collection operations."""
+
+
 class ParsingError(DiagnosticError):
     """Raised when command output is malformed, contradictory or implausible."""
 
@@ -84,6 +88,10 @@ class DependencyUnavailableError(DiagnosticError):
     """A diagnostic needs an observation that does not exist, such as a default route."""
 
 
+class CommandDependencyUnavailableError(CommandExecutionError, DependencyUnavailableError):
+    """The command ran, but a required service or other dependency was unavailable."""
+
+
 def diagnostic_error_code(error: DiagnosticError) -> str:
     """Return a stable, controlled code for an expected diagnostic error.
 
@@ -110,12 +118,12 @@ def diagnostic_error_code(error: DiagnosticError) -> str:
         return "command_incomplete_output"
     if isinstance(error, CommandOutputLimitError):
         return "command_output_limit_exceeded"
+    if isinstance(error, DependencyUnavailableError):
+        return "dependency_unavailable"
     if isinstance(error, CommandError):
         return "command_execution_failed"
     if isinstance(error, ParsingError):
         return "parsing_failed"
-    if isinstance(error, DependencyUnavailableError):
-        return "dependency_unavailable"
     return "measurement_failed"
 
 
